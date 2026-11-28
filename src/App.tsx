@@ -13,6 +13,9 @@ import {
   syncTransactionToSupabase,
   deleteTransactionFromSupabase,
   replaceAllTransactionsInSupabase,
+  aplicarPendientes,
+  leerPendientes,
+  subirPendientes,
   fetchCategoriesFromSupabase,
   saveCategoriesToSupabase,
   signOut,
@@ -55,6 +58,9 @@ import {
   LogOut,
   AlertTriangle
 } from 'lucide-react';
+
+/** Id único de un movimiento (no se repite entre equipos ni entre cuentas). */
+const nuevoId = () => `tx-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
 
 export default function App() {
   // En modo nube los datos salen de Supabase (nunca los de ejemplo ni los
@@ -102,8 +108,10 @@ export default function App() {
   // Modo nube: carga inicial desde Supabase
   const reloadFromCloud = React.useCallback(async () => {
     if (!isSupabaseConfigured) return;
+    // Primero se sube lo que quedó esperando conexión; lo que siga pendiente se respeta sobre lo leído.
+    await subirPendientes();
     const [txRes, catRes] = await Promise.all([fetchTransactionsFromSupabase(), fetchCategoriesFromSupabase()]);
-    if (txRes.ok) setTransactions(txRes.data || []);
+    if (txRes.ok) setTransactions(aplicarPendientes(txRes.data || [], await leerPendientes()));
     else setSyncError(txRes.error || 'No se pudieron leer los datos.');
     if (catRes.ok && catRes.data) setCategories(catRes.data);
     else if (!catRes.ok) setSyncError(catRes.error || 'No se pudieron leer las categorías.');
@@ -112,14 +120,22 @@ export default function App() {
 
   useEffect(() => {
     reloadFromCloud();
+    // Al volver internet se suben los cambios que quedaron en este equipo.
+    window.addEventListener('online', reloadFromCloud);
+    return () => window.removeEventListener('online', reloadFromCloud);
   }, [reloadFromCloud]);
 
   // Si un guardado en la nube falla, se avisa y se vuelve a leer lo que hay allá
   // (antes fallaba en silencio y la pantalla mostraba datos que no estaban guardados).
   const handleCloudResult = (result: Result) => {
+    if (result.pendiente) {
+      setSyncError('Sin conexión: el cambio quedó guardado en este equipo y se sube solo cuando vuelva internet.');
+      return;
+    }
     if (!result.ok) {
       setSyncError(result.error || 'No se pudo guardar en la nube.');
-      reloadFromCloud();
+      // Sin conexión no se recarga: se pisaría lo que la persona acaba de cargar.
+      if (!result.sinConexion) reloadFromCloud();
     }
   };
 
@@ -196,7 +212,7 @@ export default function App() {
     } else {
       const newTx: Transaction = {
         ...txData,
-        id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        id: nuevoId(),
         createdAt: Date.now(),
       };
       setTransactions((prev) => [newTx, ...prev]);
@@ -233,7 +249,8 @@ export default function App() {
   };
 
   const handleResetToSample = () => {
-    replaceAll(getSampleTransactions());
+    // En la nube el id es único entre todas las cuentas: los de ejemplo (tx-1, tx-2…) se renombran.
+    replaceAll(isSupabaseConfigured ? getSampleTransactions().map((t) => ({ ...t, id: nuevoId() })) : getSampleTransactions());
   };
 
   const handleResetCategories = () => {
