@@ -60,6 +60,67 @@ export async function signIn(email: string, password: string): Promise<Result> {
   return { ok: true, data: undefined };
 }
 
+const MIN_PASSWORD = 8;
+
+function claveInvalida(password: string): string | null {
+  if (password.length < MIN_PASSWORD || !password.trim()) return `La contraseña tiene que tener al menos ${MIN_PASSWORD} caracteres.`;
+  return null;
+}
+
+/** Registro. Si la nube pide confirmar el correo, avisa; si no, la sesión queda iniciada. */
+export async function signUp(email: string, password: string): Promise<Result<{ needsConfirmation: boolean }>> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const invalida = claveInvalida(password);
+  if (invalida) return { ok: false, error: invalida };
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim(),
+    password,
+    options: { emailRedirectTo: window.location.origin },
+  });
+  if (error) {
+    if (/already registered|already exists/i.test(error.message)) {
+      return { ok: false, error: 'Ya hay una cuenta con ese email. Ingresá o recuperá la contraseña.' };
+    }
+    if (/signups? not allowed|disabled/i.test(error.message)) return { ok: false, error: 'El registro está desactivado.' };
+    if (/password/i.test(error.message)) return { ok: false, error: 'La contraseña no es válida: usá al menos 8 caracteres.' };
+    if (/email/i.test(error.message)) return { ok: false, error: 'El email no es válido.' };
+    return { ok: false, error: 'No se pudo crear la cuenta.' };
+  }
+  return { ok: true, data: { needsConfirmation: !data.session } };
+}
+
+/** Manda el enlace para elegir una contraseña nueva. Responde igual exista o no la cuenta. */
+export async function sendPasswordReset(email: string): Promise<Result> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
+  if (error && /rate|too many|seconds/i.test(error.message)) {
+    return { ok: false, error: 'Pediste muchos enlaces seguidos. Esperá un minuto y probá de nuevo.' };
+  }
+  return { ok: true, data: undefined };
+}
+
+/** Cambia la contraseña de la sesión actual (después de abrir el enlace de recuperación). */
+export async function updatePassword(password: string): Promise<Result> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const invalida = claveInvalida(password);
+  if (invalida) return { ok: false, error: invalida };
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) {
+    if (/different from the old|same/i.test(error.message)) return { ok: false, error: 'La contraseña nueva tiene que ser distinta de la anterior.' };
+    return failure(error, 'No se pudo cambiar la contraseña. Pedí un enlace nuevo.');
+  }
+  return { ok: true, data: undefined };
+}
+
+/** Avisa cuando se abre la app desde un enlace de recuperación de contraseña. */
+export function onPasswordRecovery(cb: () => void): () => void {
+  if (!supabase) return () => {};
+  const { data } = supabase.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') cb();
+  });
+  return () => data.subscription.unsubscribe();
+}
+
 export async function signOut(): Promise<void> {
   await supabase?.auth.signOut();
 }
