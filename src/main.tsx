@@ -4,6 +4,7 @@ import type { Session } from '@supabase/supabase-js';
 import App from './App.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { getSession, isSupabaseConfigured, onSessionChange } from './lib/supabase';
+import { asistente } from './asistente';
 import './index.css';
 
 // Con Supabase configurado, nadie ve datos sin iniciar sesión.
@@ -20,6 +21,12 @@ function AuthGate() {
     });
     return onSessionChange(setSession);
   }, []);
+
+  // IYG-HAL-01: lo que aprende Golondrina se guarda aparte para cada cuenta.
+  const userId = session?.user.id ?? null;
+  useEffect(() => {
+    if (isSupabaseConfigured) asistente.usuario(userId);
+  }, [userId]);
 
   if (!isSupabaseConfigured) return <App />;
   if (loading) {

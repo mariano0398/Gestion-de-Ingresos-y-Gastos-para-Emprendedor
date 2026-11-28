@@ -137,16 +137,13 @@ export async function deleteTransactionFromSupabase(id: string): Promise<Result>
 export async function replaceAllTransactionsInSupabase(list: Transaction[]): Promise<Result> {
   if (!supabase) return { ok: true, data: undefined };
   try {
-    // RLS limita el borrado a las filas del usuario que inició sesión.
-    const del = await supabase.from('transactions').delete().neq('id', '');
-    if (del.error) return failure(del.error, 'No se pudieron reemplazar los movimientos en la nube.');
-    for (let i = 0; i < list.length; i += 500) {
-      const { error } = await supabase.from('transactions').insert(list.slice(i, i + 500).map(toRow));
-      if (error) return failure(error, 'No se pudieron cargar los movimientos en la nube.');
-    }
+    // Borrado e inserción en una sola transacción del lado de la base (supabase/schema.sql):
+    // si falla, los movimientos anteriores quedan intactos (IYG-HAL-14).
+    const { error } = await supabase.rpc('replace_my_transactions', { nuevas: list.map(toRow) });
+    if (error) return failure(error, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
     return { ok: true, data: undefined };
   } catch (err) {
-    return failure(err, 'No se pudieron reemplazar los movimientos en la nube.');
+    return failure(err, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
   }
 }
 
