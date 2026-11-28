@@ -33,7 +33,7 @@ export const test = base.extend<Fixtures>({
 
   abrir: async ({ page, ajenos: _ }, use) => {
     await page.clock.install({ time: new Date(F.iso) });
-    await use(async (datos = ds01) => {
+    await use(async (datos: Datos = ds01) => {
       if (datos !== 'ejemplo') {
         // Se siembra una sola vez por pestaña: un reload posterior conserva lo que hizo la prueba.
         await page.addInitScript(
