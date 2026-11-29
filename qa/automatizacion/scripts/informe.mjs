@@ -30,16 +30,19 @@ const filas = [];
 })(datos.suites);
 
 const paso = (f) => f.estado === 'expected';
-const fallan = filas.filter((f) => !paso(f));
+const omitida = (f) => f.estado === 'skipped';
+const omitidas = filas.filter(omitida);
+const fallan = filas.filter((f) => !paso(f) && !omitida(f));
 const l = [
   `# 21.80 Ejecución automática del ${hoy} (Playwright)`, '',
   `- Versión probada: ${version}.`,
   `- Herramienta: Playwright ${datos.config.version}, Chrome del equipo.`,
   '- Entorno: aislado con `bwrap` (`correr.sh`), sin red; la aplicación se sirve desde su `dist/` en loopback (modo local, sin Supabase).',
+  '- Las pruebas `@nube` y `@registro` (proyecto `nube`) usan la misma aplicación compilada contra una nube SIMULADA en loopback (`fixtures/nube.ts`): no hay ningún Supabase real, ni RLS, ni correo.',
   '- Reloj simulado: 2026-11-19 12:00 (Buenos Aires); cada prueba abre la aplicación en un contexto nuevo, con los datos de prueba del plan (DS-01) o los que indica el caso.',
-  `- Resultado: **${filas.length - fallan.length} de ${filas.length} pruebas pasan**.`, '',
+  `- Resultado: **${filas.filter(paso).length} de ${filas.length} pruebas pasan**${omitidas.length ? `, ${omitidas.length} omitidas` : ''}${fallan.length ? `, ${fallan.length} fallan` : ''}.`, '',
   '## Resumen', '', '| Prueba | Proyecto | Resultado | Tiempo |', '|---|---|---|---|',
-  ...filas.map((f) => `| ${f.titulo} | ${f.proyecto} | ${paso(f) ? 'Pasa' : '**Falla**'} | ${(f.ms / 1000).toFixed(1)} s |`),
+  ...filas.map((f) => `| ${f.titulo} | ${f.proyecto} | ${paso(f) ? 'Pasa' : omitida(f) ? 'Omitida' : '**Falla**'} | ${(f.ms / 1000).toFixed(1)} s |`),
 ];
 if (fallan.length) {
   l.push('', '## Fallas', '');

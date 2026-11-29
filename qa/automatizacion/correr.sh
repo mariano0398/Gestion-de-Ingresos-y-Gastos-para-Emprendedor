@@ -46,13 +46,18 @@ fi
 [ -n "$repo" ] && [ -d "$repo/src" ] || { echo "No se encuentra el repositorio de la aplicación; indicar IYG_REPO" >&2; exit 2; }
 
 if [ "${1:-}" = construir ]; then
-  # Sin red: usa las dependencias ya instaladas del clon.
-  bwrap "${base[@]}" --bind "$repo" "$repo" --chdir "$repo" bash -c 'npm run lint && npm run build'
+  # Sin red: usa las dependencias ya instaladas del clon. El segundo build (dist/nube) apunta a una nube
+  # SIMULADA en loopback con una clave ficticia: lo usan las pruebas @nube y @registro (la simulación la hace el
+  # propio guion de pruebas; no hay ningún Supabase real ni credenciales).
+  bwrap "${base[@]}" --bind "$repo" "$repo" --chdir "$repo" \
+    --setenv VITE_SUPABASE_URL "" --setenv VITE_SUPABASE_ANON_KEY "" \
+    bash -c 'npm run lint && npm run build && VITE_SUPABASE_URL=http://127.0.0.1:54321 VITE_SUPABASE_ANON_KEY=clave-ficticia-de-qa npx vite build --outDir dist/nube'
   exit
 fi
 
 dist="$repo/dist"
 [ -f "$dist/index.html" ] || { echo "Falta $dist: correr ./correr.sh construir" >&2; exit 2; }
+[ -f "$dist/nube/index.html" ] || echo "AVISO: falta $dist/nube (compilación para la nube simulada); las pruebas @nube y @registro fallarán. Correr ./correr.sh construir." >&2
 for f in "$repo"/src/**/* "$repo"/src/* "$repo/index.html"; do
   if [ -f "$f" ] && [ "$f" -nt "$dist/index.html" ]; then
     echo "AVISO: $f es más nuevo que dist/. Correr ./correr.sh construir para no probar una compilación vieja." >&2; break
@@ -65,7 +70,7 @@ version="$version, dist compilado el $(date -r "$dist/index.html" '+%Y-%m-%d %H:
 
 aislado() {
   bwrap "${base[@]}" --ro-bind "$repo" "$repo" --bind "$aqui" "$aqui" --bind "$ejecuciones" "$ejecuciones" \
-    --setenv IYG_DIST "$dist" --setenv IYG_INFORME "${IYG_INFORME:-}" --chdir "$aqui" "$@"
+    --setenv IYG_DIST "$dist" --setenv IYG_DIST_NUBE "$dist/nube" --setenv IYG_INFORME "${IYG_INFORME:-}" --chdir "$aqui" "$@"
 }
 
 estado=0
