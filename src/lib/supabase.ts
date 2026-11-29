@@ -194,8 +194,9 @@ export async function subirPendientes(): Promise<number> {
       const { error } = op.tipo === 'guardar'
         ? await supabase.from('transactions').upsert(toRow(op.tx))
         : await supabase.from('transactions').delete().eq('id', op.id);
-      // Si sigue sin conexión se corta y se reintenta después; un rechazo definitivo se descarta.
-      if (error && failure(error, '').sinConexion) break;
+      // Si sigue sin conexión o la sesión venció se corta y el cambio se conserva para reintentar;
+      // otro rechazo definitivo se descarta.
+      if (error && (failure(error, '').sinConexion || /JWT|not authenticated/i.test(error.message || ''))) break;
     } catch {
       break;
     }
