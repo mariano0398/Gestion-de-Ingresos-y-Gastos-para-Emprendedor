@@ -199,7 +199,9 @@ export async function subirPendientes(): Promise<number> {
     } catch {
       break;
     }
-    cola = cola.slice(1);
+    // Se relee la cola: puede haber entrado un cambio nuevo mientras se subía este, y no hay que pisarlo.
+    const subido = JSON.stringify(op);
+    cola = leerCola(clave).filter((x) => JSON.stringify(x) !== subido);
     guardarCola(clave, cola);
   }
   return cola.length;
