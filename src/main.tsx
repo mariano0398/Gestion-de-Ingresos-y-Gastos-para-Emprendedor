@@ -2,8 +2,8 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Session } from '@supabase/supabase-js';
 import App from './App.tsx';
-import { LoginScreen, NuevaClaveScreen } from './components/LoginScreen.tsx';
-import { getSession, isSupabaseConfigured, onPasswordRecovery, onSessionChange } from './lib/supabase';
+import { DosPasosScreen, LoginScreen, NuevaClaveScreen } from './components/LoginScreen.tsx';
+import { estado2FA, Estado2FA, getSession, isSupabaseConfigured, onPasswordRecovery, onSessionChange } from './lib/supabase';
 import { asistente } from './asistente';
 import './index.css';
 
@@ -31,6 +31,23 @@ function AuthGate() {
     };
   }, []);
 
+  // 2FA obligatoria: con sesión pero sin el segundo paso no se ve nada (la base también lo exige).
+  const [dosPasos, setDosPasos] = useState<Estado2FA | null>(null);
+  const tokenSesion = session?.access_token ?? null;
+  useEffect(() => {
+    if (!tokenSesion) {
+      setDosPasos(null);
+      return;
+    }
+    let vigente = true;
+    estado2FA().then((r) => {
+      if (vigente) setDosPasos(r.ok && r.data ? r.data : { paso: 'alta' });
+    });
+    return () => {
+      vigente = false;
+    };
+  }, [tokenSesion]);
+
   // IYG-HAL-01: lo que aprende Golondrina se guarda aparte para cada cuenta.
   const userId = session?.user.id ?? null;
   useEffect(() => {
@@ -40,6 +57,12 @@ function AuthGate() {
   if (!isSupabaseConfigured) return <App />;
   if (loading) {
     return <div className="min-h-screen bg-slate-900 flex items-center justify-center text-sm text-slate-400">Cargando…</div>;
+  }
+  if (session && !dosPasos) {
+    return <div className="min-h-screen bg-slate-900 flex items-center justify-center text-sm text-slate-400">Cargando…</div>;
+  }
+  if (session && dosPasos && dosPasos.paso !== 'listo') {
+    return <DosPasosScreen key={dosPasos.paso} estado={dosPasos} onListo={() => setDosPasos({ paso: 'listo' })} />;
   }
   // key: al cambiar de usuario se vuelve a montar la app y se recargan sus datos
   if (recuperando && session) {

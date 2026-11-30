@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { KeyRound, Lock, LogIn, UserPlus } from 'lucide-react';
-import { sendPasswordReset, signIn, signUp, updatePassword } from '../lib/supabase';
+import React, { useEffect, useState } from 'react';
+import { KeyRound, Lock, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
+import { alta2FA, Estado2FA, sendPasswordReset, signIn, signOut, signUp, updatePassword, verificar2FA } from '../lib/supabase';
 import { BRAND } from '../config/brand';
 
 type Modo = 'ingresar' | 'registro' | 'olvido';
@@ -181,6 +181,86 @@ export const NuevaClaveScreen: React.FC<{ onListo: () => void }> = ({ onListo })
           <KeyRound className="w-4 h-4" />
           {sending ? 'Guardando…' : 'Guardar contraseña'}
         </button>
+      </form>
+    </div>
+  );
+};
+
+// Verificación en dos pasos: alta con QR la primera vez, después el código en cada ingreso.
+export const DosPasosScreen: React.FC<{ estado: Exclude<Estado2FA, { paso: 'listo' }>; onListo: () => void }> = ({ estado, onListo }) => {
+  const [alta, setAlta] = useState<{ factorId: string; qr: string; secret: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    if (estado.paso !== 'alta') return;
+    let vigente = true;
+    alta2FA().then((r) => {
+      if (!vigente) return;
+      if (r.ok && r.data) setAlta(r.data);
+      else setError(r.error || 'No se pudo iniciar la verificación en dos pasos.');
+    });
+    return () => {
+      vigente = false;
+    };
+  }, [estado.paso]);
+
+  const factorId = estado.paso === 'verificar' ? estado.factorId : alta?.factorId;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!factorId) return;
+    setError(null);
+    setSending(true);
+    const r = await verificar2FA(factorId, code);
+    setSending(false);
+    if (!r.ok) {
+      setError(r.error || 'Código incorrecto.');
+      setCode('');
+    } else onListo();
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+      <form onSubmit={handleSubmit} data-testid="dos-pasos-form" className="w-full max-w-sm bg-white rounded-2xl shadow-xl p-7 space-y-5">
+        <Encabezado texto="Verificación en dos pasos" />
+        {estado.paso === 'alta' ? (
+          <div className="space-y-3 text-xs text-slate-600">
+            <p>
+              Para proteger tu cuenta, instalá una app de códigos (Google Authenticator, Microsoft Authenticator o Authy),
+              tocá <b>Agregar → Escanear código QR</b> y apuntá a este código:
+            </p>
+            {alta ? (
+              <>
+                <img src={alta.qr} alt="Código QR para la app de códigos" data-testid="qr-2fa"
+                  className="w-56 h-56 mx-auto bg-white p-2 border border-slate-200 rounded-xl" />
+                <p>
+                  ¿No podés escanear? Cargá esta clave a mano:{' '}
+                  <code data-testid="clave-2fa" className="break-all font-mono text-slate-900 select-all">{alta.secret}</code>
+                </p>
+              </>
+            ) : (
+              !error && <p className="text-center text-slate-400">Preparando el código…</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-600">Abrí tu app de códigos e ingresá los 6 números que muestra para esta cuenta.</p>
+        )}
+        <label className="block space-y-1.5">
+          <span className="text-xs font-bold text-slate-700">Código de 6 dígitos</span>
+          <input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,7}" maxLength={7} autoFocus
+            value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456"
+            className={inputClass + ' tracking-[0.4em] text-center text-lg font-bold'} />
+        </label>
+        <Aviso error={error} />
+        <button type="submit" disabled={sending || !factorId} className={botonClass}>
+          <ShieldCheck className="w-4 h-4" />
+          {sending ? 'Verificando…' : estado.paso === 'alta' ? 'Activar y entrar' : 'Verificar'}
+        </button>
+        <div className="flex justify-center">
+          <button type="button" className={linkClass} onClick={() => signOut()}>Salir</button>
+        </div>
       </form>
     </div>
   );

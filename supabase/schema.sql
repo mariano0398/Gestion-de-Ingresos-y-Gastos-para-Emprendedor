@@ -43,6 +43,20 @@ CREATE POLICY "ajustes propios" ON public.user_settings
   USING (user_id = auth.uid())
   WITH CHECK (user_id = auth.uid());
 
+-- Verificación en dos pasos obligatoria: aunque alguien tenga la contraseña,
+-- sin el código de la app (sesión "aal2") la base no entrega ni guarda nada.
+DROP POLICY IF EXISTS "exige 2FA" ON public.transactions;
+CREATE POLICY "exige 2FA" ON public.transactions AS RESTRICTIVE
+  FOR ALL TO authenticated
+  USING ((auth.jwt() ->> 'aal') = 'aal2')
+  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
+
+DROP POLICY IF EXISTS "exige 2FA" ON public.user_settings;
+CREATE POLICY "exige 2FA" ON public.user_settings AS RESTRICTIVE
+  FOR ALL TO authenticated
+  USING ((auth.jwt() ->> 'aal') = 'aal2')
+  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
+
 -- Sin login (clave "anon") no se puede hacer nada.
 REVOKE ALL ON public.transactions, public.user_settings FROM anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.transactions, public.user_settings TO authenticated;
@@ -57,7 +71,7 @@ SECURITY INVOKER
 SET search_path = public
 AS $$
 BEGIN
-  IF auth.uid() IS NULL THEN
+  IF auth.uid() IS NULL OR (auth.jwt() ->> 'aal') IS DISTINCT FROM 'aal2' THEN
     RAISE EXCEPTION 'not authenticated';
   END IF;
   DELETE FROM public.transactions WHERE user_id = auth.uid();
