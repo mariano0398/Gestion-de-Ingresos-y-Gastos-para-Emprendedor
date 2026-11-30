@@ -17,7 +17,8 @@ si la aplicación tiene el defecto, la prueba falla.
 | `data/` | Datos de prueba del plan (DS-01, DS-02, DS-03) con los totales calculados a mano |
 | `scripts/servir.mjs` | Servidor estático mínimo para `dist/` (solo loopback) |
 | `scripts/informe.mjs` | Escribe el registro de la ejecución en `../ejecuciones/` |
-| `playwright.config.ts` | Proyectos `escritorio` (1366 × 768) y `movil` (390 × 844, solo pruebas `@movil`), informes, trazas |
+| `fixtures/nube.ts`, `pages/nube.page.ts` | Nube SIMULADA (login, registro, recuperación, tablas, función de reemplazo) para las pruebas `@nube` y `@registro`; compilación en `dist/nube` |
+| `playwright.config.ts` | Proyectos `escritorio` (1366 × 768), `movil` (390 × 844, solo `@movil`) y `nube` (solo `@nube` y `@registro`, puerto 4174), informes, trazas |
 | `correr.sh` | Instala, compila y corre todo dentro de un entorno aislado (`bwrap`, sin red) |
 
 ## Cómo se usa
@@ -27,7 +28,7 @@ clonado con sus dependencias instaladas (`node_modules/`).
 
 ```bash
 ./correr.sh instalar          # una vez: dependencias de las pruebas (único paso con red, sin scripts de instalación)
-./correr.sh construir         # tipos (tsc) y build de la aplicación; hay que repetirlo después de cambiar el código
+./correr.sh construir         # tipos (tsc), build de la aplicación y build para la nube simulada (dist/nube); hay que repetirlo después de cambiar el código
 ./correr.sh                   # todas las pruebas
 ./correr.sh --grep @P0        # solo prioridad alta
 ./correr.sh --project=movil   # solo móvil
