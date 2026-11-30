@@ -6,7 +6,8 @@ export function getSampleTransactions(): Transaction[] {
   const formatDateOffset = (daysAgo: number) => {
     const d = new Date(today);
     d.setDate(d.getDate() - daysAgo);
-    return d.toISOString().split('T')[0];
+    // Fecha local (toISOString usa UTC y de noche corría los ejemplos un día).
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
   return [

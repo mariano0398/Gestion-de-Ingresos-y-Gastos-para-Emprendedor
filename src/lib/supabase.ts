@@ -24,6 +24,10 @@ export interface Result<T = void> {
   ok: boolean;
   data?: T;
   error?: string;
+  /** No hubo conexión: el cambio no se perdió, quedó en cola para subirse después. */
+  pendiente?: boolean;
+  /** La falla fue de conexión (no de permisos ni de datos). */
+  sinConexion?: boolean;
 }
 
 function failure(error: unknown, fallback: string): Result<any> {
@@ -32,7 +36,7 @@ function failure(error: unknown, fallback: string): Result<any> {
     return { ok: false, error: 'Tu sesión venció o no tenés permiso. Volvé a iniciar sesión.' };
   }
   if (/Failed to fetch|NetworkError/i.test(message)) {
-    return { ok: false, error: 'Sin conexión con la nube. Revisá internet y probá de nuevo.' };
+    return { ok: false, sinConexion: true, error: 'Sin conexión con la nube. Revisá internet y probá de nuevo.' };
   }
   return { ok: false, error: fallback };
 }
@@ -205,40 +209,142 @@ function fromRow(item: any): Transaction {
   };
 }
 
+// Supabase devuelve como mucho 1000 filas por pedido: se lee de a páginas para no cortar el historial.
+const PAGINA = 1000;
+
 export async function fetchTransactionsFromSupabase(): Promise<Result<Transaction[]>> {
   if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
   try {
-    const { data, error } = await supabase.from('transactions').select('*').order('date', { ascending: false });
-    if (error) return failure(error, 'No se pudieron leer los movimientos de la nube.');
-    return { ok: true, data: (data || []).map(fromRow) };
+    const todas: Transaction[] = [];
+    for (let desde = 0; ; desde += PAGINA) {
+      const { data, error } = await supabase
+        .from('transactions')
+        .select('*')
+        .order('date', { ascending: false })
+        .order('id', { ascending: true })
+        .range(desde, desde + PAGINA - 1);
+      if (error) return failure(error, 'No se pudieron leer los movimientos de la nube.');
+      todas.push(...(data || []).map(fromRow));
+      if (!data || data.length < PAGINA) break;
+    }
+    return { ok: true, data: todas };
   } catch (err) {
     return failure(err, 'No se pudieron leer los movimientos de la nube.');
   }
 }
 
+// --- Cola de cambios sin conexión -------------------------------------------
+// Si no hay internet al guardar o borrar, el cambio queda en este equipo y se sube solo cuando
+// vuelve la conexión. La cola es por usuario: nunca se sube a la cuenta de otra persona.
+
+export type Pendiente = { tipo: 'guardar'; tx: Transaction } | { tipo: 'borrar'; id: string };
+
+async function claveCola(): Promise<string | null> {
+  const session = await getSession();
+  return session ? `gastos-pendientes-nube:${session.user.id}` : null;
+}
+
+function leerCola(clave: string): Pendiente[] {
+  try {
+    const lista = JSON.parse(localStorage.getItem(clave) || '[]');
+    return Array.isArray(lista) ? lista : [];
+  } catch {
+    return [];
+  }
+}
+
+function guardarCola(clave: string, cola: Pendiente[]) {
+  try {
+    if (cola.length) localStorage.setItem(clave, JSON.stringify(cola));
+    else localStorage.removeItem(clave);
+  } catch {
+    /* sin almacenamiento: no se puede encolar */
+  }
+}
+
+async function encolar(op: Pendiente): Promise<boolean> {
+  const clave = await claveCola();
+  if (!clave) return false;
+  const idDe = (x: Pendiente) => (x.tipo === 'guardar' ? x.tx.id : x.id);
+  // Solo vale el último cambio de cada movimiento.
+  guardarCola(clave, [...leerCola(clave).filter((x) => idDe(x) !== idDe(op)), op]);
+  return true;
+}
+
+export async function leerPendientes(): Promise<Pendiente[]> {
+  const clave = await claveCola();
+  return clave ? leerCola(clave) : [];
+}
+
+/** Aplica sobre lo leído de la nube los cambios que todavía no se pudieron subir. */
+export function aplicarPendientes(lista: Transaction[], cola: Pendiente[]): Transaction[] {
+  let resultado = lista;
+  for (const op of cola) {
+    const id = op.tipo === 'guardar' ? op.tx.id : op.id;
+    resultado = resultado.filter((t) => t.id !== id);
+    if (op.tipo === 'guardar') resultado = [op.tx, ...resultado];
+  }
+  return resultado;
+}
+
+/** Sube lo que quedó en cola. Devuelve cuántos cambios siguen esperando. */
+export async function subirPendientes(): Promise<number> {
+  if (!supabase) return 0;
+  const clave = await claveCola();
+  if (!clave) return 0;
+  let cola = leerCola(clave);
+  while (cola.length) {
+    const op = cola[0];
+    try {
+      const { error } = op.tipo === 'guardar'
+        ? await supabase.from('transactions').upsert(toRow(op.tx))
+        : await supabase.from('transactions').delete().eq('id', op.id);
+      // Si sigue sin conexión se corta y se reintenta después; un rechazo definitivo se descarta.
+      if (error && failure(error, '').sinConexion) break;
+    } catch {
+      break;
+    }
+    cola = cola.slice(1);
+    guardarCola(clave, cola);
+  }
+  return cola.length;
+}
+
+const EN_COLA: Result = { ok: true, pendiente: true };
+
 export async function syncTransactionToSupabase(tx: Transaction): Promise<Result> {
   if (!supabase) return { ok: true, data: undefined };
+  let falla: Result;
   try {
     const { error } = await supabase.from('transactions').upsert(toRow(tx));
-    if (error) return failure(error, 'No se pudo guardar el movimiento en la nube.');
-    return { ok: true, data: undefined };
+    if (!error) return { ok: true, data: undefined };
+    falla = failure(error, 'No se pudo guardar el movimiento en la nube.');
   } catch (err) {
-    return failure(err, 'No se pudo guardar el movimiento en la nube.');
+    falla = failure(err, 'No se pudo guardar el movimiento en la nube.');
   }
+  if (falla.sinConexion && (await encolar({ tipo: 'guardar', tx }))) return EN_COLA;
+  return falla;
 }
 
 export async function deleteTransactionFromSupabase(id: string): Promise<Result> {
   if (!supabase) return { ok: true, data: undefined };
+  let falla: Result;
   try {
     const { error } = await supabase.from('transactions').delete().eq('id', id);
-    if (error) return failure(error, 'No se pudo borrar el movimiento en la nube.');
-    return { ok: true, data: undefined };
+    if (!error) return { ok: true, data: undefined };
+    falla = failure(error, 'No se pudo borrar el movimiento en la nube.');
   } catch (err) {
-    return failure(err, 'No se pudo borrar el movimiento en la nube.');
+    falla = failure(err, 'No se pudo borrar el movimiento en la nube.');
   }
+  if (falla.sinConexion && (await encolar({ tipo: 'borrar', id }))) return EN_COLA;
+  return falla;
 }
 
-// Reemplaza TODOS los movimientos del usuario (restaurar respaldo / restablecer).
+/**
+ * Reemplaza todos los movimientos de la nube por la lista dada.
+ * Primero sube los nuevos y recién después borra los que sobran: si algo falla a mitad de camino,
+ * en la nube no se pierde nada (antes se borraba todo primero).
+ */
 export async function replaceAllTransactionsInSupabase(list: Transaction[]): Promise<Result> {
   if (!supabase) return { ok: true, data: undefined };
   try {
@@ -246,6 +352,9 @@ export async function replaceAllTransactionsInSupabase(list: Transaction[]): Pro
     // si falla, los movimientos anteriores quedan intactos (IYG-HAL-14).
     const { error } = await supabase.rpc('replace_my_transactions', { nuevas: list.map(toRow) });
     if (error) return failure(error, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
+    // Lo que estaba esperando conexión ya no corresponde: la lista nueva manda.
+    const clave = await claveCola();
+    if (clave) guardarCola(clave, []);
     return { ok: true, data: undefined };
   } catch (err) {
     return failure(err, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
