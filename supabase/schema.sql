@@ -43,9 +43,50 @@ CREATE POLICY "ajustes propios" ON public.user_settings
   USING (user_id = auth.uid())
   WITH CHECK (user_id = auth.uid());
 
+-- Verificación en dos pasos obligatoria: aunque alguien tenga la contraseña,
+-- sin el código de la app (sesión "aal2") la base no entrega ni guarda nada.
+DROP POLICY IF EXISTS "exige 2FA" ON public.transactions;
+CREATE POLICY "exige 2FA" ON public.transactions AS RESTRICTIVE
+  FOR ALL TO authenticated
+  USING ((auth.jwt() ->> 'aal') = 'aal2')
+  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
+
+DROP POLICY IF EXISTS "exige 2FA" ON public.user_settings;
+CREATE POLICY "exige 2FA" ON public.user_settings AS RESTRICTIVE
+  FOR ALL TO authenticated
+  USING ((auth.jwt() ->> 'aal') = 'aal2')
+  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
+
 -- Sin login (clave "anon") no se puede hacer nada.
 REVOKE ALL ON public.transactions, public.user_settings FROM anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.transactions, public.user_settings TO authenticated;
+
+-- Reemplazar todos los movimientos propios en UNA transacción (restaurar respaldo /
+-- restablecer). Si algo falla, no se borra nada (IYG-HAL-14). Corre con los permisos
+-- de quien la llama (SECURITY INVOKER), así que RLS sigue aplicando.
+CREATE OR REPLACE FUNCTION public.replace_my_transactions(nuevas jsonb)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR (auth.jwt() ->> 'aal') IS DISTINCT FROM 'aal2' THEN
+    RAISE EXCEPTION 'not authenticated';
+  END IF;
+  DELETE FROM public.transactions WHERE user_id = auth.uid();
+  INSERT INTO public.transactions (id, date, type, amount, category_id, category_name, subcategory,
+                                   description, payment_method, supplier_or_client, receipt_number, created_at)
+  SELECT r.id, r.date, r.type, r.amount, r.category_id, r.category_name, r.subcategory,
+         r.description, coalesce(r.payment_method, 'efectivo'), r.supplier_or_client, r.receipt_number,
+         coalesce(r.created_at, now())
+  FROM jsonb_to_recordset(coalesce(nuevas, '[]'::jsonb)) AS r(
+    id text, date text, type text, amount numeric, category_id text, category_name text, subcategory text,
+    description text, payment_method text, supplier_or_client text, receipt_number text, created_at timestamptz);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.replace_my_transactions(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.replace_my_transactions(jsonb) TO authenticated;
 
 -- Si había movimientos cargados antes de este cambio (sin dueño), asignarlos
 -- a la cuenta del negocio reemplazando el email y ejecutando:

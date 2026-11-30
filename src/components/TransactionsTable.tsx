@@ -47,11 +47,15 @@ export const TransactionsTable: React.FC<TransactionsTableProps> = ({
   // Aplica los filtros que la usuaria le pidió al asistente.
   useEffect(() => {
     if (!filtroExterno) return;
-    if (filtroExterno.search !== undefined) setSearch(filtroExterno.search);
-    if (filtroExterno.type) setTypeFilter(filtroExterno.type);
-    if (filtroExterno.categoryId) setCategoryFilter(filtroExterno.categoryId);
-    if (filtroExterno.startDate !== undefined) setStartDate(filtroExterno.startDate);
-    if (filtroExterno.endDate !== undefined) setEndDate(filtroExterno.endDate);
+    // IYG-HAL-17: cada pedido del asistente parte de cero (antes quedaban
+    // el medio de pago y el orden anteriores aunque dijera "sin filtros").
+    setSearch(filtroExterno.search ?? '');
+    setTypeFilter(filtroExterno.type ?? 'all');
+    setCategoryFilter(filtroExterno.categoryId ?? 'all');
+    setPaymentFilter('all');
+    setStartDate(filtroExterno.startDate ?? '');
+    setEndDate(filtroExterno.endDate ?? '');
+    setSortBy('date_desc');
   }, [filtroExterno?.request]);
 
   // Filtered & Sorted Transactions
@@ -119,6 +123,7 @@ export const TransactionsTable: React.FC<TransactionsTableProps> = ({
     setPaymentFilter('all');
     setStartDate('');
     setEndDate('');
+    setSortBy('date_desc');
   };
 
   const hasActiveFilters = search || typeFilter !== 'all' || categoryFilter !== 'all' || paymentFilter !== 'all' || startDate || endDate;

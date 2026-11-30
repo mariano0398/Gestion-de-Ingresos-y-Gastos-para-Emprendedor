@@ -64,6 +64,111 @@ export async function signIn(email: string, password: string): Promise<Result> {
   return { ok: true, data: undefined };
 }
 
+const MIN_PASSWORD = 8;
+
+function claveInvalida(password: string): string | null {
+  if (password.length < MIN_PASSWORD || !password.trim()) return `La contraseña tiene que tener al menos ${MIN_PASSWORD} caracteres.`;
+  return null;
+}
+
+/** Registro. Si la nube pide confirmar el correo, avisa; si no, la sesión queda iniciada. */
+export async function signUp(email: string, password: string): Promise<Result<{ needsConfirmation: boolean }>> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const invalida = claveInvalida(password);
+  if (invalida) return { ok: false, error: invalida };
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim(),
+    password,
+    options: { emailRedirectTo: window.location.origin },
+  });
+  if (error) {
+    if (/already registered|already exists/i.test(error.message)) {
+      return { ok: false, error: 'Ya hay una cuenta con ese email. Ingresá o recuperá la contraseña.' };
+    }
+    if (/signups? not allowed|disabled/i.test(error.message)) return { ok: false, error: 'El registro está desactivado.' };
+    if (/password/i.test(error.message)) return { ok: false, error: 'La contraseña no es válida: usá al menos 8 caracteres.' };
+    if (/email/i.test(error.message)) return { ok: false, error: 'El email no es válido.' };
+    return { ok: false, error: 'No se pudo crear la cuenta.' };
+  }
+  return { ok: true, data: { needsConfirmation: !data.session } };
+}
+
+/** Manda el enlace para elegir una contraseña nueva. Responde igual exista o no la cuenta. */
+export async function sendPasswordReset(email: string): Promise<Result> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
+  if (error && /rate|too many|seconds/i.test(error.message)) {
+    return { ok: false, error: 'Pediste muchos enlaces seguidos. Esperá un minuto y probá de nuevo.' };
+  }
+  return { ok: true, data: undefined };
+}
+
+/** Cambia la contraseña de la sesión actual (después de abrir el enlace de recuperación). */
+export async function updatePassword(password: string): Promise<Result> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const invalida = claveInvalida(password);
+  if (invalida) return { ok: false, error: invalida };
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) {
+    if (/different from the old|same/i.test(error.message)) return { ok: false, error: 'La contraseña nueva tiene que ser distinta de la anterior.' };
+    return failure(error, 'No se pudo cambiar la contraseña. Pedí un enlace nuevo.');
+  }
+  return { ok: true, data: undefined };
+}
+
+/** Avisa cuando se abre la app desde un enlace de recuperación de contraseña. */
+export function onPasswordRecovery(cb: () => void): () => void {
+  if (!supabase) return () => {};
+  const { data } = supabase.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') cb();
+  });
+  return () => data.subscription.unsubscribe();
+}
+
+// --- Verificación en dos pasos (2FA con app de códigos, obligatoria) --------
+
+export type Estado2FA =
+  | { paso: 'listo' }
+  | { paso: 'verificar'; factorId: string }
+  | { paso: 'alta' };
+
+/** Qué le falta a la sesión: dar de alta el 2FA, ingresar el código o nada. */
+export async function estado2FA(): Promise<Result<Estado2FA>> {
+  if (!supabase) return { ok: true, data: { paso: 'listo' } };
+  const nivel = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (nivel.error) return failure(nivel.error, 'No se pudo comprobar la verificación en dos pasos.');
+  if (nivel.data.currentLevel === 'aal2') return { ok: true, data: { paso: 'listo' } };
+  const f = await supabase.auth.mfa.listFactors();
+  if (f.error) return failure(f.error, 'No se pudo comprobar la verificación en dos pasos.');
+  const verificado = f.data.totp.find((x) => x.status === 'verified');
+  return { ok: true, data: verificado ? { paso: 'verificar', factorId: verificado.id } : { paso: 'alta' } };
+}
+
+/** Alta del 2FA: devuelve el QR (imagen) y la clave para cargar a mano. */
+export async function alta2FA(): Promise<Result<{ factorId: string; qr: string; secret: string }>> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  // Un alta anterior sin terminar no sirve (su clave ya no se puede ver): se descarta.
+  const f = await supabase.auth.mfa.listFactors();
+  for (const viejo of f.data?.all ?? []) {
+    if (viejo.status !== 'verified') await supabase.auth.mfa.unenroll({ factorId: viejo.id });
+  }
+  const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'App de códigos' });
+  if (error || !data) return failure(error, 'No se pudo iniciar la verificación en dos pasos.');
+  return { ok: true, data: { factorId: data.id, qr: data.totp.qr_code, secret: data.totp.secret } };
+}
+
+/** Comprueba el código de 6 dígitos (sirve para el alta y para cada ingreso). */
+export async function verificar2FA(factorId: string, code: string): Promise<Result> {
+  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
+  const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: code.replace(/\s/g, '') });
+  if (error) {
+    if (/invalid|expired|code/i.test(error.message)) return { ok: false, error: 'Código incorrecto o vencido. Probá con el que muestra ahora la app.' };
+    if (/rate|too many/i.test(error.message)) return { ok: false, error: 'Demasiados intentos. Esperá un minuto.' };
+    return failure(error, 'No se pudo verificar el código.');
+  }
+  return { ok: true, data: undefined };
+}
+
 export async function signOut(): Promise<void> {
   await supabase?.auth.signOut();
 }
@@ -246,28 +351,16 @@ export async function deleteTransactionFromSupabase(id: string): Promise<Result>
 export async function replaceAllTransactionsInSupabase(list: Transaction[]): Promise<Result> {
   if (!supabase) return { ok: true, data: undefined };
   try {
-    for (let i = 0; i < list.length; i += 500) {
-      const { error } = await supabase.from('transactions').upsert(list.slice(i, i + 500).map(toRow));
-      if (error) return failure(error, 'No se pudieron cargar los movimientos en la nube. No se borró nada.');
-    }
-    const quedan = new Set(list.map((t) => t.id));
-    const sobran: string[] = [];
-    for (let desde = 0; ; desde += PAGINA) {
-      const { data, error } = await supabase.from('transactions').select('id').order('id').range(desde, desde + PAGINA - 1);
-      if (error) return failure(error, 'No se pudieron reemplazar los movimientos en la nube.');
-      for (const fila of data || []) if (!quedan.has(fila.id)) sobran.push(fila.id);
-      if (!data || data.length < PAGINA) break;
-    }
-    for (let i = 0; i < sobran.length; i += 100) {
-      const { error } = await supabase.from('transactions').delete().in('id', sobran.slice(i, i + 100));
-      if (error) return failure(error, 'No se pudieron quitar los movimientos viejos de la nube.');
-    }
+    // Borrado e inserción en una sola transacción del lado de la base (supabase/schema.sql):
+    // si falla, los movimientos anteriores quedan intactos (IYG-HAL-14).
+    const { error } = await supabase.rpc('replace_my_transactions', { nuevas: list.map(toRow) });
+    if (error) return failure(error, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
     // Lo que estaba esperando conexión ya no corresponde: la lista nueva manda.
     const clave = await claveCola();
     if (clave) guardarCola(clave, []);
     return { ok: true, data: undefined };
   } catch (err) {
-    return failure(err, 'No se pudieron reemplazar los movimientos en la nube.');
+    return failure(err, 'No se pudieron reemplazar los movimientos en la nube. No se borró nada.');
   }
 }
 

@@ -45,6 +45,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Se limpia el selector: así se puede volver a elegir el mismo archivo (IYG-HAL-15).
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();

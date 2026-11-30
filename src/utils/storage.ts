@@ -143,6 +143,14 @@ export function exportBackupJSON(transactions: Transaction[], categories: Catego
 
 // Valida un respaldo antes de cargarlo. Devuelve los movimientos válidos o un
 // mensaje de error (antes un archivo mal armado dejaba la pantalla en blanco).
+// IYG-HAL-15: "2026-13-45" tiene el formato pero no existe.
+function fechaReal(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+
 export function parseBackup(raw: unknown): { transactions: Transaction[]; categories?: CategoryOption[] } | { error: string } {
   const list = Array.isArray(raw) ? raw : (raw as any)?.transactions;
   if (!Array.isArray(list)) return { error: 'El archivo no tiene el formato de un respaldo de esta app.' };
@@ -152,7 +160,7 @@ export function parseBackup(raw: unknown): { transactions: Transaction[]; catego
       t &&
       typeof t.id === 'string' &&
       typeof t.date === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(t.date) &&
+      fechaReal(t.date) &&
       (t.type === 'ingreso' || t.type === 'egreso') &&
       typeof t.amount === 'number' &&
       Number.isFinite(t.amount) &&

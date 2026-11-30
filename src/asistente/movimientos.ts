@@ -69,19 +69,48 @@ export interface MovimientoInterpretado {
   subcategoria: string;
   fecha: string;
   medio: PaymentMethod | null;
+  /** Motivo por el que no se puede registrar directo (monto negativo, fecha imposible). */
+  aviso?: string;
 }
 
-/** "15000", "15.000", "$15.000,50", "15 mil", "15k", "1,5 millones" → número. */
+// Miles con punto o con coma de a tres ("15.000", "15,000"); decimales con coma de 1 o 2 cifras.
+const MONTO_RE = /(\$\s*)?(\d{1,3}(?:[.,]\d{3})+(?!\d)|\d+)(?:,(\d{1,2})(?!\d))?\s*(mil\b|k\b|lucas?\b|millon(?:es)?\b|palos?\b)?/g;
+
+/** El texto trae un monto negativo ("gasté -500", "$ -500"). RN-01: no se registra. */
+export function montoNegativo(texto: string): boolean {
+  const t = texto.toLowerCase().replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ');
+  return /(?:^|[\s(])(?:\$\s*)?-\s*\$?\s*\d/.test(t);
+}
+
+/**
+ * "15000", "15.000", "$15.000,50", "15 mil", "15k", "1,5 millones" → número.
+ * Con varios números ("4 placas por 42000") gana el marcado con "$", "por" o "a";
+ * si ninguno está marcado, el mayor (IYG-HAL-03).
+ */
 export function extraerMonto(texto: string): number | null {
+  if (montoNegativo(texto)) return null;
   // Se sacan las fechas ("el 12/10") para no confundirlas con el monto.
-  const t = texto.toLowerCase().replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ').replace(/\$/g, ' ');
-  const m = t.match(/(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*(mil\b|k\b|lucas?\b|millon(?:es)?\b|palos?\b)?/);
-  if (!m) return null;
-  let valor = Number(m[1].replace(/\./g, '') + (m[2] ? `.${m[2]}` : ''));
-  const mult = m[3] ?? '';
-  // "millones" empieza con "mil": se prueba primero para no aplicar los dos multiplicadores.
-  if (/^(millon|palo)/.test(mult)) valor *= 1_000_000;
-  else if (/^(mil|k|luca)/.test(mult)) valor *= 1000;
+  const t = texto
+    .toLowerCase()
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    // "3 mil 500" → 3500
+    .replace(/\b(\d{1,3}) ?mil (\d{1,3})(?![\d.,]| ?mil)\b/g, (_, a, b) => String(Number(a) * 1000 + Number(b)));
+  const candidatos: { valor: number; marcado: boolean }[] = [];
+  for (const m of t.matchAll(MONTO_RE)) {
+    let valor = Number(m[2].replace(/[.,]/g, '') + (m[3] ? `.${m[3]}` : ''));
+    const mult = m[4] ?? '';
+    // "millones" empieza con "mil": se prueba primero para no aplicar los dos multiplicadores.
+    if (/^(millon|palo)/.test(mult)) valor *= 1_000_000;
+    else if (/^(mil|k|luca)/.test(mult)) valor *= 1000;
+    const antes = t.slice(0, m.index).trimEnd();
+    const marcado = Boolean(m[1]) || /(?:^|\s)(?:por|a|x|total(?: de)?)$/.test(antes);
+    candidatos.push({ valor, marcado });
+  }
+  if (!candidatos.length) return null;
+  const marcados = candidatos.filter((c) => c.marcado);
+  const valor = marcados.length
+    ? marcados[marcados.length - 1].valor
+    : Math.max(...candidatos.map((c) => c.valor));
   return valor > 0 ? valor : null;
 }
 
@@ -89,6 +118,14 @@ function fechaRelativa(dias: number): string {
   const d = new Date();
   d.setDate(d.getDate() - dias);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** true si "AAAA-MM-DD" es un día que existe en el calendario. */
+export function fechaValida(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
 }
 
 export function extraerFecha(texto: string): string {
@@ -100,7 +137,9 @@ export function extraerFecha(texto: string): string {
   if (m && /\d{1,2}\/\d{1,2}/.test(texto)) {
     const hoy = new Date();
     const anio = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : hoy.getFullYear();
-    return `${anio}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    const iso = `${anio}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    // IYG-HAL-04: "31/04" o "1/13" no existen; se devuelve vacío y no se registra.
+    return fechaValida(iso) ? iso : '';
   }
   return getTodayDateString();
 }
@@ -132,11 +171,15 @@ export function extraerRubro(texto: string, tipo: TransactionType, categorias: C
 export function interpretarMovimiento(texto: string, tipo: TransactionType, categorias: CategoryOption[]): MovimientoInterpretado {
   const n = normalizar(texto);
   const rubro = extraerRubro(texto, tipo, categorias);
+  const fecha = extraerFecha(texto);
   return {
+    aviso: montoNegativo(texto)
+      ? 'El monto tiene que ser mayor a 0, así que no registré nada.'
+      : !fecha ? 'Esa fecha no existe en el calendario, así que no registré nada.' : undefined,
     monto: extraerMonto(texto),
     categoria: rubro?.categoria ?? null,
     subcategoria: rubro?.subcategoria ?? '',
-    fecha: extraerFecha(texto),
+    fecha: fecha || getTodayDateString(),
     medio: MEDIOS.find(([re]) => re.test(n))?.[1] ?? null,
   };
 }

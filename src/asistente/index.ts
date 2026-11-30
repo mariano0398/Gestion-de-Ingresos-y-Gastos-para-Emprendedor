@@ -101,6 +101,11 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
     if (categoria) p['rubro'] = sub || categoria.name;
     const nombre = tipo === 'ingreso' ? 'ingreso' : 'gasto';
 
+    if (mov.aviso) {
+      p['_sinRegistro'] = '1';
+      e.abrirFormulario(tipo, categoria?.id, sub, mov.monto ?? undefined);
+      return `${mov.aviso} Te abrí el formulario de ${nombre} para que lo cargues bien.`;
+    }
     if (!mov.monto || !categoria) {
       p['_sinRegistro'] = '1'; // solo abre el formulario: Golondrina aprende cuando se guarda
       e.abrirFormulario(tipo, categoria?.id, sub, mov.monto ?? undefined);
