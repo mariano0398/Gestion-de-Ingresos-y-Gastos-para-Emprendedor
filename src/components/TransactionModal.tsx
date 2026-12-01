@@ -1,13 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Transaction, TransactionType, PaymentMethod, CategoryOption } from '../types';
 import { CategoryIcon } from './CategoryIcon';
 import { getTodayDateString } from '../utils/formatters';
-import { X, Plus, Check, Calendar, CreditCard, User, FileText, ArrowDownRight, ArrowUpRight } from 'lucide-react';
+import { FECHA_MIN, LIMITES, MONTO_MAX, MONTO_MIN, fechaMaxima, validarFecha, validarMonto } from '../utils/validacion';
+import { MEDIOS_DE_PAGO, MEDIO_POR_DEFECTO } from '../utils/mediosDePago';
+import { useModal } from '../hooks/useModal';
+import { confirmar } from './Dialogos';
+import { X, Check, Calendar, User, FileText, ArrowDownRight, ArrowUpRight, Loader2, Layers, Tag, TreePine, Palette, Droplet, Hammer, Wrench } from 'lucide-react';
+
+/** Resultado de guardar: lo devuelve App para saber si la ventana se puede cerrar. */
+type ResultadoGuardar = { ok: boolean; error?: string; pendiente?: boolean };
+
+// Íconos de los insumos (antes eran emojis: el de madera se veía como un cuadrado vacío en Windows).
+const ICONO_INSUMO: Record<string, React.ReactNode> = {
+  Madera: <TreePine className="w-3.5 h-3.5" aria-hidden="true" />,
+  Vinilo: <Palette className="w-3.5 h-3.5" aria-hidden="true" />,
+  Cola: <Droplet className="w-3.5 h-3.5" aria-hidden="true" />,
+  Clavos: <Hammer className="w-3.5 h-3.5" aria-hidden="true" />,
+  Tornillos: <Wrench className="w-3.5 h-3.5" aria-hidden="true" />,
+};
+
+const fechaLegible = (iso: string) => iso.split('-').reverse().join('/');
 
 interface TransactionModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (transaction: Omit<Transaction, 'id' | 'createdAt'>, editingId?: string) => void;
+  onSave: (transaction: Omit<Transaction, 'id' | 'createdAt'>, editingId?: string) => Promise<ResultadoGuardar> | void;
   editingTransaction?: Transaction | null;
   categories: CategoryOption[];
   defaultDate?: string;
@@ -39,18 +57,38 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [categoryId, setCategoryId] = useState<string>('');
   const [subcategory, setSubcategory] = useState<string>('');
   const [description, setDescription] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transferencia');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(MEDIO_POR_DEFECTO);
   const [supplierOrClient, setSupplierOrClient] = useState<string>('');
   const [receiptNumber, setReceiptNumber] = useState<string>('');
   const [customSubcategory, setCustomSubcategory] = useState<string>('');
+  const [errorMonto, setErrorMonto] = useState<string>('');
+  const [errorFecha, setErrorFecha] = useState<string>('');
+  const [errorGuardar, setErrorGuardar] = useState<string>('');
+  const [guardando, setGuardando] = useState<boolean>(false);
+  // Un solo guardado por vez: el doble clic no crea registros repetidos.
+  const guardandoRef = useRef(false);
+  const ventanaRef = useRef<HTMLDivElement>(null);
+
+  // Escape cierra la ventana (salvo mientras guarda) y el foco vuelve al botón que la abrió.
+  useModal(isOpen, () => {
+    if (!guardandoRef.current) onClose();
+  }, ventanaRef);
 
   useEffect(() => {
+    setErrorMonto('');
+    setErrorFecha('');
+    setErrorGuardar('');
     if (editingTransaction) {
       setType(editingTransaction.type);
       setAmount(editingTransaction.amount.toString());
       setDate(editingTransaction.date);
       setCategoryId(editingTransaction.categoryId);
       setSubcategory(editingTransaction.subcategory || '');
+      // Un subtipo escrito a mano (que no está entre los botones) se muestra en el campo libre.
+      const delRubro = categories.find((c) => c.id === editingTransaction.categoryId)?.subcategories ?? [];
+      setCustomSubcategory(
+        editingTransaction.subcategory && !delRubro.includes(editingTransaction.subcategory) ? editingTransaction.subcategory : ''
+      );
       setDescription(editingTransaction.description);
       setPaymentMethod(editingTransaction.paymentMethod);
       setSupplierOrClient(editingTransaction.supplierOrClient || '');
@@ -58,7 +96,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     } else {
       setType(defaultType);
       setAmount(defaultAmount ?? '');
-      setPaymentMethod('transferencia');
+      setPaymentMethod(MEDIO_POR_DEFECTO);
       setDate(defaultDate || getTodayDateString());
       setDescription('');
       setSupplierOrClient('');
@@ -107,35 +145,78 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numAmount = parseFloat(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      alert('Por favor ingrese un monto válido mayor a 0');
+    if (guardandoRef.current) return;
+    setErrorGuardar('');
+
+    const monto = validarMonto(amount);
+    const fecha = validarFecha(date);
+    setErrorMonto(monto.ok === false ? monto.error : '');
+    setErrorFecha(fecha.ok === false ? fecha.error : '');
+    if (monto.ok === false) {
+      document.getElementById('input-transaction-amount')?.focus();
       return;
+    }
+    if (fecha.ok === false) {
+      document.getElementById('input-transaction-date')?.focus();
+      return;
+    }
+
+    // Una fecha futura suele ser un error de tipeo: se pregunta antes de guardar.
+    // (Al editar sin cambiar la fecha no se vuelve a preguntar.)
+    if (fecha.futura && date !== editingTransaction?.date) {
+      const sigue = await confirmar({
+        titulo: 'La fecha es futura',
+        mensaje: `Vas a registrar este movimiento con fecha ${fechaLegible(date)}, que todavía no llegó. ¿Es correcto?`,
+        aceptar: 'Sí, guardar con esa fecha',
+        cancelar: 'Corregir la fecha',
+      });
+      if (!sigue) {
+        document.getElementById('input-transaction-date')?.focus();
+        return;
+      }
     }
 
     const cat = categories.find((c) => c.id === categoryId);
     const finalCategoryName = cat ? cat.name : (type === 'egreso' ? 'Egreso General' : 'Ingreso General');
     const finalSubcategory = customSubcategory.trim() || subcategory;
 
-    onSave(
-      {
-        type,
-        amount: numAmount,
-        date,
-        categoryId: categoryId || 'otro',
-        categoryName: finalCategoryName,
-        subcategory: finalSubcategory || undefined,
-        description: description.trim(),
-        paymentMethod,
-        supplierOrClient: supplierOrClient.trim() || undefined,
-        receiptNumber: receiptNumber.trim() || undefined,
-      },
-      editingTransaction?.id
-    );
+    guardandoRef.current = true;
+    setGuardando(true);
+    let resultado: ResultadoGuardar;
+    try {
+      resultado = (await onSave(
+        {
+          type,
+          amount: monto.valor,
+          date,
+          categoryId: categoryId || 'otro',
+          categoryName: finalCategoryName,
+          subcategory: finalSubcategory || undefined,
+          description: description.trim(),
+          paymentMethod,
+          supplierOrClient: supplierOrClient.trim() || undefined,
+          receiptNumber: receiptNumber.trim() || undefined,
+        },
+        editingTransaction?.id
+      )) ?? { ok: true };
+    } catch {
+      resultado = { ok: false, error: 'No se pudo guardar el movimiento. Probá de nuevo.' };
+    }
+    guardandoRef.current = false;
+    setGuardando(false);
 
+    // Si no se pudo guardar, la ventana queda abierta con todo lo cargado y el motivo.
+    if (!resultado.ok) {
+      setErrorGuardar(resultado.error || 'No se pudo guardar el movimiento. Probá de nuevo.');
+      return;
+    }
     onClose();
+  };
+
+  const cerrarSiNoGuarda = () => {
+    if (!guardandoRef.current) onClose();
   };
 
   if (!isOpen) return null;
@@ -143,17 +224,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const filteredCategories = categories.filter((c) => c.type === type);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs">
       <div 
+        ref={ventanaRef}
+        tabIndex={-1}
         id="transaction-modal"
         role="dialog"
         aria-modal="true"
         aria-label={editingTransaction ? 'Editar Movimiento' : 'Registrar Nuevo Movimiento'}
-        className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-6 max-h-[90vh] flex flex-col"
+        className="ventana-modal relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col focus:outline-none"
       >
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-slate-50/80">
-          <div>
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 sm:py-5 border-b border-slate-100 bg-slate-50/80 shrink-0">
+          <div className="min-w-0">
             <h2 className="text-lg font-bold text-slate-800 tracking-tight">
               {editingTransaction ? 'Editar Movimiento' : 'Registrar Nuevo Movimiento'}
             </h2>
@@ -162,23 +245,25 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </p>
           </div>
           <button
-            onClick={onClose}
+            onClick={cerrarSiNoGuarda}
             id="btn-close-modal"
+            type="button"
             aria-label="Cerrar ventana"
-            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-full transition-colors"
+            className="boton-icono shrink-0 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-full"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto flex-1 p-6 space-y-5">
+        <form onSubmit={handleSubmit} noValidate className="overflow-y-auto flex-1 min-h-0 p-5 sm:p-6 space-y-5">
           {/* Type Selector (Ingreso first, then Egreso) */}
           <div className="grid grid-cols-2 gap-3 p-1.5 bg-slate-100 rounded-2xl border border-slate-200/80">
             <button
               type="button"
               id="btn-type-ingreso"
               onClick={() => handleTypeChange('ingreso')}
+              aria-pressed={type === 'ingreso'}
               className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold text-xs transition-all shadow-xs ${
                 type === 'ingreso'
                   ? 'bg-emerald-600 text-white shadow-md'
@@ -192,6 +277,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               type="button"
               id="btn-type-egreso"
               onClick={() => handleTypeChange('egreso')}
+              aria-pressed={type === 'egreso'}
               className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold text-xs transition-all shadow-xs ${
                 type === 'egreso'
                   ? 'bg-rose-600 text-white shadow-md'
@@ -215,16 +301,30 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </span>
                 <input
                   type="number"
-                  step="any"
+                  inputMode="decimal"
+                  step="0.01"
+                  min={MONTO_MIN}
+                  max={MONTO_MAX}
                   id="input-transaction-amount"
                   required
-                  placeholder="0.00"
+                  aria-required="true"
+                  aria-invalid={errorMonto ? true : undefined}
+                  aria-describedby={errorMonto ? 'error-transaction-amount' : undefined}
+                  placeholder="0,00"
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => {
+                    setAmount(e.target.value);
+                    if (errorMonto) setErrorMonto('');
+                  }}
                   className="w-full pl-9 pr-4 py-2.5 text-lg font-mono font-bold text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all placeholder:text-slate-300"
                   autoFocus={!editingTransaction}
                 />
               </div>
+              {errorMonto && (
+                <p id="error-transaction-amount" role="alert" className="mt-1.5 text-xs font-semibold text-rose-600">
+                  {errorMonto}
+                </p>
+              )}
             </div>
 
             <div>
@@ -237,19 +337,32 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   type="date"
                   id="input-transaction-date"
                   required
+                  aria-required="true"
+                  min={FECHA_MIN}
+                  max={fechaMaxima()}
+                  aria-invalid={errorFecha ? true : undefined}
+                  aria-describedby={errorFecha ? 'error-transaction-date' : undefined}
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
+                  onChange={(e) => {
+                    setDate(e.target.value);
+                    if (errorFecha) setErrorFecha('');
+                  }}
                   className="w-full pl-10 pr-3 py-2.5 text-sm font-semibold text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all"
                 />
               </div>
+              {errorFecha && (
+                <p id="error-transaction-date" role="alert" className="mt-1.5 text-xs font-semibold text-rose-600">
+                  {errorFecha}
+                </p>
+              )}
             </div>
           </div>
 
           {/* Categories Grid */}
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">
+          <div role="group" aria-labelledby="titulo-categoria">
+            <p id="titulo-categoria" className="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wider">
               Categoría Principal *
-            </label>
+            </p>
             <div className="grid grid-cols-2 sm:grid-cols-2 gap-2.5">
               {filteredCategories.map((cat) => {
                 const isSelected = categoryId === cat.id;
@@ -259,6 +372,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     type="button"
                     id={`cat-btn-${cat.id}`}
                     onClick={() => handleCategorySelect(cat)}
+                    aria-pressed={isSelected}
                     className={`flex items-center gap-3 p-3 rounded-2xl border text-left text-xs font-medium transition-all ${
                       isSelected
                         ? 'border-indigo-600 bg-indigo-50/90 text-indigo-950 ring-2 ring-indigo-600/30 font-bold shadow-xs'
@@ -285,12 +399,22 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
           {/* Subcategory / Insumo Selector */}
           {currentCategory && currentCategory.subcategories && currentCategory.subcategories.length > 0 && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  {currentCategory.id === 'compra_insumos' ? '🪵 ¿Qué Insumo compraste? (Elegí uno)' : '📌 Subtipo / Detalle'}
-                </label>
-                <span className="text-[11px] text-slate-500 font-medium">Opcional</span>
+            <div role="group" aria-labelledby="titulo-subtipo" className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between gap-2">
+                <p id="titulo-subtipo" className="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  {currentCategory.id === 'compra_insumos' ? (
+                    <>
+                      <Layers className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      ¿Qué insumo compraste?
+                    </>
+                  ) : (
+                    <>
+                      <Tag className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      Subtipo / Detalle
+                    </>
+                  )}
+                </p>
+                <span className="text-[11px] text-slate-500 font-medium shrink-0">Opcional</span>
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -305,18 +429,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         setSubcategory(sub);
                         setCustomSubcategory('');
                       }}
+                      aria-pressed={isSelected}
                       className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                         isSelected
                           ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-600/30 scale-[1.02]'
                           : 'bg-white text-slate-700 border border-slate-200 hover:border-slate-300 hover:bg-slate-100/70'
                       }`}
                     >
-                      {sub === 'Madera' && '🪵'}
-                      {sub === 'Vinilo' && '🎨'}
-                      {sub === 'Cola' && '🧴'}
-                      {sub === 'Clavos' && '🔨'}
-                      {sub === 'Tornillos' && '🔩'}
-                      {sub}
+                      {ICONO_INSUMO[sub]}
+                      <span className="[overflow-wrap:anywhere]">{sub}</span>
                     </button>
                   );
                 })}
@@ -326,7 +447,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               <div className="pt-1.5">
                 <input
                   type="text"
-                  placeholder="O escribe otro insumo específico si no está en la lista..."
+                  placeholder={
+                    type === 'egreso'
+                      ? 'O escribe otro insumo específico si no está en la lista...'
+                      : 'O escribe otro tipo de venta si no está en la lista...'
+                  }
+                  aria-label={type === 'egreso' ? 'Otro insumo (opcional)' : 'Otro tipo de venta (opcional)'}
+                  maxLength={LIMITES.subtipo}
                   value={customSubcategory}
                   onChange={(e) => {
                     setCustomSubcategory(e.target.value);
@@ -354,6 +481,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     : 'Ej: Venta en feria o cartel personalizado por encargue...'
                 }
                 value={description}
+                maxLength={LIMITES.concepto}
                 onChange={(e) => setDescription(e.target.value)}
                 className="w-full pl-10 pr-3 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all placeholder:text-slate-300 resize-none"
               />
@@ -372,12 +500,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
                 className="w-full px-3 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 cursor-pointer"
               >
-                <option value="efectivo">💵 Efectivo</option>
-                <option value="transferencia">🏦 Transferencia Bancaria</option>
-                <option value="mercado_pago">📱 Mercado Pago</option>
-                <option value="tarjeta_debito">💳 Tarjeta de Débito</option>
-                <option value="tarjeta_credito">💳 Tarjeta de Crédito</option>
-                <option value="otro">🔄 Otro medio</option>
+                {MEDIOS_DE_PAGO.map((m) => (
+                  <option key={m.id} value={m.id}>{m.nombre}</option>
+                ))}
               </select>
             </div>
 
@@ -392,6 +517,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   id="input-supplier-client"
                   placeholder={type === 'egreso' ? 'Maderera / Ferretería' : 'Nombre cliente / Feria'}
                   value={supplierOrClient}
+                  maxLength={LIMITES.cliente}
                   onChange={(e) => setSupplierOrClient(e.target.value)}
                   className="w-full pl-8 pr-3 py-2.5 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                 />
@@ -407,33 +533,44 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 id="input-receipt-num"
                 placeholder="TK-00123 / Factura B"
                 value={receiptNumber}
+                maxLength={LIMITES.comprobante}
                 onChange={(e) => setReceiptNumber(e.target.value)}
                 className="w-full px-3 py-2.5 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 font-mono"
               />
             </div>
           </div>
 
+          {/* Si la nube rechaza el movimiento, se dice por qué y no se pierde lo cargado */}
+          {errorGuardar && (
+            <p id="error-transaction-save" role="alert" className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 [overflow-wrap:anywhere]">
+              {errorGuardar}
+            </p>
+          )}
+
           {/* Submit Buttons */}
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
               id="btn-cancel-transaction"
-              onClick={onClose}
-              className="px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors"
+              onClick={cerrarSiNoGuarda}
+              disabled={guardando}
+              className="min-h-10 px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
               id="btn-submit-transaction"
-              className={`flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white rounded-xl shadow-md transition-all active:scale-95 ${
+              disabled={guardando}
+              aria-busy={guardando}
+              className={`flex items-center gap-2 min-h-10 px-6 py-2.5 text-xs font-bold text-white rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-70 disabled:cursor-wait ${
                 type === 'egreso'
                   ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/20'
                   : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
               }`}
             >
-              <Check className="w-4 h-4" />
-              {editingTransaction ? 'Guardar Cambios' : 'Registrar Movimiento'}
+              {guardando ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Check className="w-4 h-4" aria-hidden="true" />}
+              {guardando ? 'Guardando…' : editingTransaction ? 'Guardar Cambios' : 'Registrar Movimiento'}
             </button>
           </div>
         </form>

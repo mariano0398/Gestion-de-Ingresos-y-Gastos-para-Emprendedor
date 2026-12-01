@@ -3,9 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Gestión de Ingresos y Gastos - Emprendedor</title>
+    <!-- El título lo completa vite.config.ts con la marca (GER-MANIA, o la ficticia si VITE_BRAND=demo). -->
+    <title>%TITULO%</title>
     <meta name="description" content="Sistema de control de ingresos y egresos diarios y mensuales para emprendedores: insumos (madera, vinilo, cola, clavos, tornillos), corte láser, nafta y ferias." />
-    <meta property="og:title" content="Gestión de Ingresos y Gastos - Emprendedor" />
+    <meta name="theme-color" content="#0f172a" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta property="og:title" content="%TITULO%" />
     <meta property="og:description" content="Sistema de control de ingresos y egresos diarios y mensuales para emprendedores." />
     <meta property="og:type" content="website" />
   </head>
@@ -14,4 +20,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -30,6 +30,23 @@ export interface Result<T = void> {
   sinConexion?: boolean;
 }
 
+/** Motivo legible de un rechazo de la base (antes solo se decía «No se pudo guardar»). */
+function motivoDelRechazo(error: unknown): string | null {
+  const codigo = String((error as any)?.code || '');
+  const texto = `${(error as any)?.message || ''} ${(error as any)?.details || ''}`;
+  if (codigo === '22003' || /numeric field overflow|out of range/i.test(texto)) return 'el monto es demasiado grande.';
+  if (codigo === '23514' || /check constraint/i.test(texto)) {
+    if (/amount/i.test(texto)) return 'el monto tiene que ser de $ 0,01 o más.';
+    if (/date/i.test(texto)) return 'la fecha no es válida.';
+    if (/largo|length|description|subcategory|supplier|receipt/i.test(texto)) return 'uno de los textos es demasiado largo.';
+    return 'uno de los datos no es válido.';
+  }
+  if (codigo === '22001') return 'uno de los textos es demasiado largo.';
+  if (codigo === '22P02' || codigo === '22007' || codigo === '22008') return 'uno de los datos tiene un formato que no es válido.';
+  if (codigo === '23505') return 'ese movimiento ya estaba guardado.';
+  return null;
+}
+
 function failure(error: unknown, fallback: string): Result<any> {
   const message = (error as any)?.message || '';
   if (/JWT|not authenticated|permission denied|row-level security/i.test(message)) {
@@ -38,7 +55,8 @@ function failure(error: unknown, fallback: string): Result<any> {
   if (/Failed to fetch|NetworkError/i.test(message)) {
     return { ok: false, sinConexion: true, error: 'Sin conexión con la nube. Revisá internet y probá de nuevo.' };
   }
-  return { ok: false, error: fallback };
+  const motivo = motivoDelRechazo(error);
+  return { ok: false, error: motivo && fallback ? `${fallback.replace(/\.$/, '')}: ${motivo}` : fallback };
 }
 
 // --- Sesión -----------------------------------------------------------------

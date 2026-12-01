@@ -100,15 +100,17 @@ En el celular el menú lateral pasa a una barra de navegación inferior.
 
 | ID | Regla |
 | --- | --- |
-| **RN-01** | El **monto** de un movimiento debe ser un número **mayor a 0**. Si no, no se guarda y se avisa: *"Por favor ingrese un monto válido mayor a 0"*. |
-| **RN-02** | La **fecha** tiene formato AAAA-MM-DD; por defecto es la del día. |
+| **RN-01** | El **monto** de un movimiento debe ser un número **mayor a 0**. Si no, no se guarda y se avisa junto al campo: *"Por favor ingrese un monto válido mayor a 0"*. Además debe ser de **$ 0,01 o más**, tener **hasta 2 decimales**, no superar **$ 999.999.999.999,99** y escribirse solo con números (no se acepta notación científica como `1e3`). Son los mismos límites de la base de datos: lo que el formulario acepta, la nube lo guarda. |
+| **RN-02** | La **fecha** tiene formato AAAA-MM-DD; por defecto es la del día. Se aceptan fechas desde el 01/01/2000 hasta un año después de hoy; si la fecha es **futura** se pide confirmación antes de guardar. |
 | **RN-03** | Cada categoría pertenece a **un solo tipo** (ingreso o egreso). Al cambiar el tipo de un movimiento, se ofrecen sólo las categorías de ese tipo. |
 | **RN-04** | Si un movimiento no tiene subcategoría, en los reportes figura como **"General"**. |
 | **RN-05** | **Balance** = ingresos − egresos del período. **Margen** = balance ÷ ingresos × 100; si no hay ingresos se muestra *"Sin ingresos"*. |
-| **RN-06** | Medio de pago por defecto: **transferencia** en el formulario completo y **efectivo** en la carga rápida. |
+| **RN-06** | Medio de pago por defecto: **efectivo**, tanto en el formulario completo como en la carga rápida. Los dos ofrecen los mismos medios. |
 | **RN-07** | En modo nube, **cada usuario ve y modifica sólo sus propios movimientos** (seguridad a nivel de fila en la base de datos). Sin login no se puede leer ni escribir nada. |
 | **RN-08** | No hay registro de usuarios desde la app: las cuentas las crea el administrador. |
-| **RN-09** | Eliminar un movimiento, borrar todo o restaurar un respaldo **pide confirmación** antes de hacerlo. |
+| **RN-09** | Eliminar un movimiento, borrar todo o restaurar un respaldo **pide confirmación** antes de hacerlo (con un diálogo de la propia aplicación, no del navegador). |
+| **RN-10** | Largo máximo de los textos: concepto **200** caracteres, subcategoría **60**, cliente o proveedor **80**, comprobante **40**. |
+| **RN-11** | Mientras un movimiento se está guardando, el botón queda deshabilitado («Guardando…»): un doble clic no crea registros repetidos. Si el guardado falla, el formulario conserva lo cargado y muestra el motivo. |
 | **RN-10** | Golondrina **no guarda montos** en su memoria de hábitos: aprende qué se registra (el rubro), no cuánto. |
 | **RN-11** | Golondrina sólo sugiere un hábito después de **3 repeticiones**; lo que no se repite se va olvidando (vida media de 14 días); entre sugerencias pasan al menos **90 segundos**; una sugerencia rechazada **3 veces** o marcada *"No me muestres esto de nuevo"* no vuelve. |
 
@@ -133,7 +135,7 @@ En el celular el menú lateral pasa a una barra de navegación inferior.
 ### CU-02 · Registrar un movimiento
 - **Actor:** dueño/a. **Precondición:** sesión iniciada (o modo local).
 - **Flujo principal:** 1) Toca **+ Ingreso** o **+ Egreso**. 2) Completa monto, fecha, categoría, subcategoría, descripción y medio de pago (opcional: proveedor/cliente y comprobante). 3) Guarda. 4) El movimiento aparece en todas las vistas y los totales se recalculan.
-- **Alternativos:** monto vacío, 0 o negativo → RN-01. · Falla el guardado en la nube → aviso y se vuelven a leer los datos (RF-15).
+- **Alternativos:** monto vacío, 0 o negativo → RN-01. · Falla el guardado en la nube → el formulario queda abierto con lo cargado y el motivo del error (RN-11).
 
 ### CU-03 · Registrar un movimiento hablándole a Golondrina
 - **Flujo principal:** 1) Abre Golondrina y escribe, por ejemplo, *"gasté 15 mil en madera en efectivo"*. 2) Golondrina identifica tipo, monto, rubro, medio de pago y fecha. 3) Lo guarda y confirma con un mensaje.
@@ -178,7 +180,7 @@ En el celular el menú lateral pasa a una barra de navegación inferior.
 
 **Cómo entiende los datos**
 - **Montos:** "15000", "15.000", "$15.000,50", "15 mil", "15k", "15 lucas".
-- **Medios de pago:** efectivo, transferencia, Mercado Pago, débito, crédito.
+- **Medios de pago:** efectivo, transferencia, Mercado Pago, débito, crédito, otro.
 - **Fechas:** hoy (por defecto), ayer, anteayer, "el 12/10".
 - **Rubros:** madera, MDF, fibrofácil, vinilo, cola, clavos, tornillos, láser, grabado, nafta, peaje, canon, stand (egresos) · feria, evento, encargo, carteles, souvenirs, regalos (ingresos), más las subcategorías propias que se agreguen.
 

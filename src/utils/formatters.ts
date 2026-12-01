@@ -1,11 +1,23 @@
 export function formatCurrency(amount: number, currencySymbol: string = '$'): string {
   if (isNaN(amount)) return `${currencySymbol} 0`;
+  // Siempre 0 o 2 decimales: "$ 1.500" o "$ 1.500,50" (antes salía "$ 1.500,5").
+  const redondeado = Math.round((Math.abs(amount) + Number.EPSILON) * 100) / 100;
+  const decimales = Number.isInteger(redondeado) ? 0 : 2;
   const formatted = new Intl.NumberFormat('es-AR', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(Math.abs(amount));
+    minimumFractionDigits: decimales,
+    maximumFractionDigits: decimales,
+  }).format(redondeado);
 
-  return `${amount < 0 ? '-' : ''}${currencySymbol} ${formatted}`;
+  return `${amount < 0 && redondeado !== 0 ? '-' : ''}${currencySymbol} ${formatted}`;
+}
+
+/** Porcentaje con coma decimal, igual que los montos: 78.3 → "78,3%". */
+export function formatPercent(value: number, decimales: number = 1): string {
+  const n = Number.isFinite(value) ? value : 0;
+  return `${new Intl.NumberFormat('es-AR', {
+    minimumFractionDigits: decimales,
+    maximumFractionDigits: decimales,
+  }).format(n)}%`;
 }
 
 export function formatDateSpanish(dateStr: string): string {
@@ -45,12 +57,14 @@ export function formatFullDateSpanish(dateStr: string): string {
   if (!dateStr) return '';
   const [year, month, day] = dateStr.split('-').map(Number);
   const date = new Date(year, month - 1, day);
-  return date.toLocaleDateString('es-ES', {
+  const texto = date.toLocaleDateString('es-ES', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
     year: 'numeric',
   });
+  // Solo la primera letra en mayúscula: "Lunes, 30 de noviembre de 2026".
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
 }
 
 export function getMonthLabel(monthKey: string): string {
@@ -59,6 +73,14 @@ export function getMonthLabel(monthKey: string): string {
   const date = new Date(year, month - 1, 1);
   const monthName = date.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
   return monthName.charAt(0).toUpperCase() + monthName.slice(1);
+}
+
+/** Mes abreviado para pantallas angostas: "Nov 2026". */
+export function getShortMonthLabel(monthKey: string): string {
+  if (!monthKey) return '';
+  const [year, month] = monthKey.split('-').map(Number);
+  const nombre = new Date(year, month - 1, 1).toLocaleDateString('es-ES', { month: 'short' }).replace('.', '');
+  return `${nombre.charAt(0).toUpperCase()}${nombre.slice(1)} ${year}`;
 }
 
 export function getTodayDateString(): string {

@@ -119,6 +119,14 @@ export interface OpcionesGolondrina {
   posicion?: 'derecha' | 'izquierda'
   /** Distancia al borde inferior en px (para no tapar otros botones flotantes). */
   abajo?: number
+  /** Distancia al borde lateral en px. Default 20. */
+  margenLateral?: number
+  /** Distancia al borde inferior en pantallas anchas (desde `anchoEscritorio` px). Default: igual que `abajo`. */
+  abajoEscritorio?: number
+  /** Ancho desde el que se usa `abajoEscritorio`. Default 1024. */
+  anchoEscritorio?: number
+  /** Espacio que el panel deja libre arriba, en px (alto del encabezado del sistema). Default 16. */
+  margenArriba?: number
   /** Repeticiones mínimas para considerar algo un hábito. Default 3. */
   minRepeticiones?: number
   /** Mostrar sugerencias automáticamente. Default true. */

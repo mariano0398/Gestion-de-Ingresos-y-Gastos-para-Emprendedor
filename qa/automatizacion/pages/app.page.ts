@@ -25,19 +25,61 @@ export type Vista = 'dashboard' | 'daily' | 'categories' | 'history';
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
-/* Diálogos nativos (alert y confirm). Se responde de forma explícita y se guarda cada mensaje. */
+/* Diálogos de la aplicación (confirmación y aviso). Desde el informe de bugs del 30/11/2026 (M1) son propios
+   (`#dialogo-app`), no `alert()` / `confirm()` del navegador. Se responde de forma explícita y se guarda cada
+   mensaje. `tipo` conserva los nombres de antes: 'confirm' para una confirmación y 'alert' para un aviso.
+   Un diálogo nativo, si apareciera, se registra con el prefijo 'nativo-': ninguna prueba lo espera. */
 export class Dialogos {
   readonly mensajes: { tipo: string; texto: string }[] = [];
   private respuestas: boolean[] = [];
-
-  constructor(page: Page) {
-    page.on('dialog', (d: Dialog) => {
-      this.mensajes.push({ tipo: d.type(), texto: d.message() });
-      // Sin respuesta preparada: se acepta un alert y se cancela un confirm (nunca se confirma algo sin querer).
-      const aceptar = this.respuestas.length ? this.respuestas.shift()! : d.type() !== 'confirm';
-      return aceptar ? d.accept() : d.dismiss();
-    });
+  private static readonly porPagina = new WeakMap<Page, Dialogos>();
+  /* Un solo observador por pestaña, aunque la prueba abra la aplicación más de una vez. */
+  static de(page: Page): Dialogos {
+    let d = Dialogos.porPagina.get(page);
+    if (!d) Dialogos.porPagina.set(page, (d = new Dialogos(page)));
+    return d;
   }
+
+  private constructor(page: Page) {
+    page.on('dialog', (d: Dialog) => {
+      this.mensajes.push({ tipo: `nativo-${d.type()}`, texto: d.message() });
+      return d.dismiss();
+    });
+    // La página avisa cada diálogo propio que aparece; la respuesta se decide acá.
+    // Sin respuesta preparada: se acepta un aviso y se cancela una confirmación (nunca se confirma algo sin querer).
+    const responder = (tipo: string, texto: string) => {
+      this.mensajes.push({ tipo, texto });
+      return this.respuestas.length ? this.respuestas.shift()! : tipo !== 'confirm';
+    };
+    const instalar = () => {
+      const w = window as any;
+      if (w.__qaDialogosInstalado) return;
+      w.__qaDialogosInstalado = true;
+      const mirar = () => {
+        const d = document.querySelector<HTMLElement>('#dialogo-app');
+        if (!d) return;
+        const tipo = d.dataset.tipo === 'confirmar' ? 'confirm' : 'alert';
+        const texto = d.querySelector('#dialogo-mensaje')?.textContent ?? '';
+        const clave = `${tipo}|${texto}`;
+        if (d.dataset.qa === clave) return;
+        d.dataset.qa = clave;
+        w.__qaDialogo(tipo, texto).then((aceptar: boolean) => {
+          const botones = d.querySelectorAll('button');
+          // El último botón confirma (o es «Entendido»); el primero cancela.
+          (aceptar ? botones[botones.length - 1] : botones[0])?.click();
+        });
+      };
+      // Se observa `document`: al recargar, este guion corre antes de que exista <html>.
+      new MutationObserver(mirar).observe(document, { childList: true, subtree: true, characterData: true });
+      mirar();
+    };
+    this.listo = page
+      .exposeFunction('__qaDialogo', responder)
+      .then(() => page.addInitScript(instalar))
+      .then(() => page.evaluate(instalar));
+  }
+  /* Termina cuando la página ya avisa sus diálogos (la instalación es asíncrona). */
+  readonly listo: Promise<void>;
   /* La próxima confirmación se acepta. */
   aceptar() { this.respuestas.push(true); }
   /* La próxima confirmación se cancela. */
@@ -56,7 +98,12 @@ export class Formulario {
   get medio() { return this.raiz.locator('#select-payment-method'); }
   get proveedor() { return this.raiz.locator('#input-supplier-client'); }
   get comprobante() { return this.raiz.locator('#input-receipt-num'); }
-  get subcategoriaPropia() { return this.raiz.getByPlaceholder(/O escribe otro insumo/); }
+  /* El texto del campo cambia con el tipo: «otro insumo» en egresos, «otro tipo de venta» en ingresos (B4). */
+  get subcategoriaPropia() { return this.raiz.getByPlaceholder(/O escribe otro (insumo|tipo de venta)/); }
+  /* Mensajes de error junto a los campos (M1: reemplazan al alert del navegador). */
+  get errorMonto() { return this.raiz.locator('#error-transaction-amount'); }
+  get errorFecha() { return this.raiz.locator('#error-transaction-date'); }
+  get errorGuardar() { return this.raiz.locator('#error-transaction-save'); }
   get guardar() { return this.raiz.getByRole('button', { name: /^(Registrar Movimiento|Guardar Cambios)$/ }); }
   get cancelar() { return this.raiz.getByRole('button', { name: 'Cancelar' }); }
   get cerrar() { return this.raiz.locator('#btn-close-modal'); }
@@ -108,6 +155,7 @@ export class Historial {
   get desde() { return this.page.getByTitle('Fecha inicial'); }
   get hasta() { return this.page.getByTitle('Fecha final'); }
   get limpiar() { return this.page.getByRole('button', { name: 'Limpiar filtros' }); }
+  get rangoInvertido() { return this.page.locator('#aviso-rango-invertido'); }
   get botonVaciar() { return this.page.locator('#btn-table-reset-data'); }
   get filas() { return this.page.locator('main table tbody tr').filter({ hasNotText: 'No se encontraron movimientos' }); }
   get vacio() { return this.page.locator('main table tbody').getByText('No se encontraron movimientos'); }
@@ -143,6 +191,9 @@ export class VistaGeneral {
   get rapidoMedio() { return this.rapido.locator('select').nth(1); }
   get rapidoGuardar() { return this.rapido.locator('button[type="submit"]'); }
   get rapidoExito() { return this.rapido.getByText('¡REGISTRADO CON ÉXITO!'); }
+  get rapidoError() { return this.rapido.locator('#quick-error'); }
+  /* B9: con el mes vacío, el gráfico diario se reemplaza por un estado vacío propio. */
+  get graficoSinDatos() { return this.page.locator('#grafico-diario-vacio'); }
   get rapidoFormularioCompleto() { return this.page.getByRole('button', { name: /Abrir formulario completo/ }); }
 
   /* Filas de "Registros Recientes del Mes": columnas fecha, concepto, categoría, monto, acciones. */
@@ -168,15 +219,19 @@ export class VistaGeneral {
 export class VistaDia {
   constructor(private page: Page) {}
   get titulo() { return this.page.locator('h2').filter({ hasText: /\d{4}/ }).first(); }
-  get fecha() { return this.page.locator('input[type="date"]'); }
+  /* El selector de día de esta vista (el Historial tiene otros dos campos de fecha). */
+  get fecha() { return this.page.getByLabel('Elegir día'); }
   get anterior() { return this.page.getByTitle('Día anterior'); }
   get siguiente() { return this.page.getByTitle('Día siguiente'); }
   get hoy() { return this.page.getByRole('button', { name: 'Ir a Hoy' }); }
   get ingresoDia() { return this.page.getByRole('button', { name: 'Ingreso Día' }); }
   get egresoDia() { return this.page.getByRole('button', { name: 'Egreso Día' }); }
   private kpi(titulo: string) { return this.page.locator('span', { hasText: new RegExp(`^${titulo}$`) }).locator('xpath=../..').locator('p'); }
-  get ingresos() { return this.kpi('Ingresos Hoy'); }
-  get egresos() { return this.kpi('Egresos Hoy'); }
+  /* M4: dicen «Hoy» solo cuando el día elegido es hoy; si no, «del Día». */
+  get ingresos() { return this.kpi('Ingresos (Hoy|del Día)'); }
+  get egresos() { return this.kpi('Egresos (Hoy|del Día)'); }
+  get tituloIngresos() { return this.page.locator('span', { hasText: /^Ingresos (Hoy|del Día)$/ }); }
+  get tituloEgresos() { return this.page.locator('span', { hasText: /^Egresos (Hoy|del Día)$/ }); }
   get balance() { return this.kpi('Balance Día'); }
   get calendarioMes() { return this.page.locator('h3', { hasText: 'Calendario del Mes' }).locator('xpath=following-sibling::span'); }
   get detalle() { return this.page.getByRole('heading', { name: 'Detalle de Movimientos del Día' }); }
@@ -331,7 +386,7 @@ export class App {
   readonly rutinas: Rutinas;
 
   constructor(readonly page: Page) {
-    this.dialogos = new Dialogos(page);
+    this.dialogos = Dialogos.de(page);
     this.formulario = new Formulario(page);
     this.historial = new Historial(page);
     this.general = new VistaGeneral(page);
@@ -351,7 +406,8 @@ export class App {
   get barraMes() { return this.barra.locator('span.font-mono'); }
   get almacenamiento() { return this.barra.getByText(/^(Local|Nube Supabase)$/); }
   get tituloDeVista() { return this.page.locator('header h1'); }
-  get mes() { return this.page.locator('header span.font-bold').filter({ hasText: /\d{4}/ }); }
+  /* El nombre completo del mes; en celular se ve abreviado ("Nov 2026") y este queda solo para lectores de pantalla. */
+  get mes() { return this.page.locator('header [data-mes-completo]'); }
   get mesAnterior() { return this.page.locator('header').getByTitle('Mes anterior'); }
   get mesSiguiente() { return this.page.locator('header').getByTitle('Mes siguiente'); }
   get botonIngreso() { return this.page.locator('#btn-header-add-income'); }

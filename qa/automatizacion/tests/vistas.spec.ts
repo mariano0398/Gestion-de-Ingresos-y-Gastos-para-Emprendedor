@@ -1,7 +1,9 @@
 import { expect, test } from '../fixtures/app';
-import { totales } from '../data/ds';
+import { ds01, totales } from '../data/ds';
+import { CLAVE_TRANSACCIONES } from '../pages/app.page';
 
-const nota = (texto: string) => parseFloat(texto.match(/([\d.]+)%/)![1]);
+// B3: los porcentajes usan coma decimal, igual que los montos ("38,0%").
+const nota = (texto: string) => parseFloat(texto.match(/([\d.,]+)%/)![1].replace(',', '.'));
 
 test.describe('Vista general e indicadores', () => {
   test('IYG-VIS-01 los indicadores del mes coinciden con el cálculo manual de DS-01 @P0', async ({ app }) => {
@@ -14,7 +16,10 @@ test.describe('Vista general e indicadores', () => {
       await expect(g.valor('Insumos & Corte Láser')).toHaveText(t.insumosLaser);
       await expect(g.valor('Balance Neto')).toHaveText(t.balance);
       await expect(g.nota('Balance Neto')).toHaveText(`Canon Feria & Nafta: ${t.canonNafta}`);
-      await expect(g.nota('Egresos del Mes')).toHaveText(`${t.registrosEgreso} registros de egreso`);
+      // B1 y B9: «1 registro», «N registros» y, sin egresos, «Sin egresos» (mismo criterio que «Sin ingresos»).
+      await expect(g.nota('Egresos del Mes')).toHaveText(
+        t.registrosEgreso === 0 ? 'Sin egresos' : `${t.registrosEgreso} ${t.registrosEgreso === 1 ? 'registro' : 'registros'} de egreso`,
+      );
       if (t.margen === null) await expect(g.nota('Ingresos del Mes')).toHaveText('Sin ingresos');
       else expect(nota(await g.nota('Ingresos del Mes').innerText())).toBeCloseTo(t.margen, 1);
     };
@@ -79,7 +84,7 @@ test.describe('Vista general e indicadores', () => {
       await app.mesAnterior.click();
       await expect(app.mes).toHaveText('Octubre de 2026');
       await expect(app.barraMes).toHaveText('2026-10');
-      await expect(g.valor('Egresos del Mes')).toHaveText('$ 15.000,5');
+      await expect(g.valor('Egresos del Mes')).toHaveText('$ 15.000,50');
       await expect(g.diasDelGrafico.last()).toHaveText('31');
       expect(await g.descripciones()).toContain('Madera fin de octubre');
       expect(await g.descripciones()).not.toContain('Cartel primero de noviembre');
@@ -107,6 +112,17 @@ test.describe('Vista general e indicadores', () => {
       await expect(app.mes).toHaveText('Diciembre de 2025');
     });
     await test.step('febrero de 2027 tiene 28 días y el de 2028, 29', async () => {
+      // B9: un mes sin movimientos muestra un estado vacío en lugar del gráfico; para ver los días del eje
+      // se guarda un movimiento en cada febrero (directo en el navegador: el formulario no acepta fechas a más de un año).
+      await app.irAMes('2027-02');
+      await expect(g.graficoSinDatos).toBeVisible();
+      await expect(g.graficoVacio).toHaveCount(0);
+      await app.page.evaluate(({ clave, base }) => {
+        const lista = JSON.parse(localStorage.getItem(clave) ?? '[]');
+        lista.push({ ...base, id: 'feb-2027', date: '2027-02-10', description: 'Febrero 2027' }, { ...base, id: 'feb-2028', date: '2028-02-10', description: 'Febrero 2028' });
+        localStorage.setItem(clave, JSON.stringify(lista));
+      }, { clave: CLAVE_TRANSACCIONES, base: ds01[7] });
+      await app.page.reload();
       await app.irAMes('2027-02');
       await expect(g.diasDelGrafico.last()).toHaveText('28');
       await app.irAMes('2028-02');
@@ -115,7 +131,7 @@ test.describe('Vista general e indicadores', () => {
     await test.step('Insumos y categorías y la etiqueta de exportar muestran el mismo mes', async () => {
       await app.irAMes('2026-10');
       await app.irA('categories');
-      await expect(app.categorias.egresos).toHaveText('Egresos ($ 15.000,5)');
+      await expect(app.categorias.egresos).toHaveText('Egresos ($ 15.000,50)');
       await app.abrirExportar();
       await expect(app.exportar.mes).toHaveText('Descargar Mes (Octubre de 2026)');
     });
@@ -210,8 +226,11 @@ test.describe('Registro por día', () => {
     await app.dia.egresoDia.click();
     await expect(app.formulario.fecha).toHaveValue('2026-11-25');
     await app.formulario.completar({ monto: '300', categoria: 'Nafta', descripcion: 'Caso VIS-03 día' });
+    // M5: el 25/11 es futuro respecto del reloj de la prueba (19/11): se pide confirmación antes de guardar.
+    app.dialogos.aceptar();
     await app.formulario.guardar.click();
     await app.formulario.cerrado();
+    expect(app.dialogos.textos).toEqual(['Vas a registrar este movimiento con fecha 25/11/2026, que todavía no llegó. ¿Es correcto?']);
     await expect(app.dia.fecha).toHaveValue('2026-11-25');
     await expect(app.dia.descripciones).toHaveText(['Caso VIS-03 día']);
     expect((await app.guardados()).find((t) => t.description === 'Caso VIS-03 día').date).toBe('2026-11-25');

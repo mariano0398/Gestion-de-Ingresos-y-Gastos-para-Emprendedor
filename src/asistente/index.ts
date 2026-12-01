@@ -1,6 +1,6 @@
 import { Golondrina, type Accion, type Parametros } from '../golondrina';
 import { CategoryOption, Transaction, TransactionType } from '../types';
-import { formatCurrency, getMonthLabel, getTodayDateString } from '../utils/formatters';
+import { formatCurrency, formatPercent, getMonthLabel, getTodayDateString } from '../utils/formatters';
 import { exportBackupJSON, exportTransactionsToCSV } from '../utils/storage';
 import { extraerRubro, interpretarMovimiento, rubrosConocidos } from './movimientos';
 
@@ -13,7 +13,11 @@ export const asistente = new Golondrina({
   app: 'germania-finanzas',
   acciones: [],
   colorPrimario: '#b45309', // ámbar madera, como la marca
-  abajo: 88, // por encima de la barra inferior en celular
+  abajo: 88, // por encima de la barra inferior en celular y tablet
+  margenLateral: 12, // el botón ocupa una columna de 70 px que la app deja libre (ver App.tsx)
+  abajoEscritorio: 20, // desde 1024 px no hay barra inferior
+  anchoEscritorio: 1024,
+  margenArriba: 96, // el panel abierto no tapa el encabezado (botones Ingreso / Egreso)
   saludo:
     '¡Hola! Soy Golondrina. Contame los movimientos como los dirías: «gasté 15 mil en madera», «vendí 32.500 en la feria». ' +
     'También preguntame «¿cuánto gané este mes?» o pedime «exportar a Excel». Con el uso aprendo tus costumbres y te las adelanto.',
@@ -186,7 +190,7 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
       ejecutar: () => {
         const t = ultimo();
         e.borrar(t.id); // pide confirmación
-        return `Te pedí confirmación para borrar «${t.description || t.categoryName}» (${pesos(t.amount)}).`;
+        return `Te pedí confirmación para borrar «${(t.description || t.categoryName).slice(0, 80)}» (${pesos(t.amount)}).`;
       },
     },
 
@@ -209,7 +213,7 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
         const comp = previo.delMes.length
           ? `\nEl mes anterior la ganancia fue ${pesos(previo.neta)} (${r.neta >= previo.neta ? 'vas mejor' : 'venías mejor'}).`
           : '';
-        return `${getMonthLabel(mes)}:\n• Entró ${pesos(r.ingresos)}\n• Salió ${pesos(r.egresos)}\n• Ganancia neta ${pesos(r.neta)} (margen ${r.margen.toFixed(1)}%)${comp}`;
+        return `${getMonthLabel(mes)}:\n• Entró ${pesos(r.ingresos)}\n• Salió ${pesos(r.egresos)}\n• Ganancia neta ${pesos(r.neta)} (margen ${formatPercent(r.margen)})${comp}`;
       },
     },
     {
@@ -271,7 +275,7 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
         });
         const orden = Object.entries(porRubro).sort((a, b) => b[1] - a[1]);
         if (!orden.length) return `No hay gastos en ${getMonthLabel(selectedMonth)}.`;
-        const lineas = orden.map(([n, v]) => `• ${n}: ${pesos(v)} (${((v / r.egresos) * 100).toFixed(0)}%)`);
+        const lineas = orden.map(([n, v]) => `• ${n}: ${pesos(v)} (${formatPercent((v / r.egresos) * 100, 0)})`);
         return `Gastos de ${getMonthLabel(selectedMonth)}:\n${lineas.join('\n')}`;
       },
     },
@@ -426,7 +430,7 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
         const soloMes = /mes|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre/i.test(texto);
         const mes = mesDeLaFrase(texto, selectedMonth);
         const lista = soloMes ? transactions.filter((t) => t.date.startsWith(mes)) : transactions;
-        exportTransactionsToCSV(lista);
+        exportTransactionsToCSV(lista, soloMes ? mes : 'completo');
         return `Descargué ${lista.length} movimientos${soloMes ? ` de ${getMonthLabel(mes)}` : ''} en un archivo que abre Excel.`;
       },
     },
@@ -498,7 +502,7 @@ export function accionesDeFinanzas(e: EstadoFinanzas): Accion[] {
       frases: ['exportar el mes', 'excel del mes', 'descargar el mes'],
       ejecutar: () => {
         const lista = transactions.filter((t) => t.date.startsWith(selectedMonth));
-        exportTransactionsToCSV(lista);
+        exportTransactionsToCSV(lista, selectedMonth);
         return `Descargué ${lista.length} movimientos de ${getMonthLabel(selectedMonth)} en un archivo que abre Excel.`;
       },
     },

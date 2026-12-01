@@ -48,7 +48,9 @@ export const test = base.extend<Fixtures>({
       }
       await page.goto('/');
       await expect(page.locator('header h1')).toBeVisible();
-      return new App(page);
+      const app = new App(page);
+      await app.dialogos.listo;
+      return app;
     });
   },
 

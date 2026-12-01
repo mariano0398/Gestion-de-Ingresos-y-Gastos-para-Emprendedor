@@ -53,6 +53,7 @@ export class Golondrina {
   private saludado = false
   private ejecutando = 0
   private temaActual: 'auto' | 'claro' | 'oscuro' = 'auto'
+  private pausado = false
   private readonly alClic = (e: Event) => this.capturarClic(e)
 
   constructor(opciones: OpcionesGolondrina) {
@@ -72,12 +73,17 @@ export class Golondrina {
       colorTexto: this.op.colorTexto ?? '#ffffff',
       posicion: this.op.posicion ?? 'derecha',
       abajo: this.op.abajo ?? 20,
+      margenLateral: this.op.margenLateral ?? 20,
+      abajoEscritorio: this.op.abajoEscritorio ?? this.op.abajo ?? 20,
+      anchoEscritorio: this.op.anchoEscritorio ?? 1024,
+      margenArriba: this.op.margenArriba ?? 16,
       contenedor: this.op.contenedor ?? document.body,
       alEnviar: (texto) => void this.escuchar(texto),
       alAbrir: () => this.alAbrirPanel(),
       alMenu: () => this.mostrarMenu(),
     })
     this.ui.definirTema(this.temaActual)
+    this.ui.ponerDetras(this.pausado)
     if (this.op.capturarClics !== false) document.addEventListener('click', this.alClic, true)
     this.intervalo = setInterval(() => this.evaluar(), 60 * 1000)
     this.programarEvaluacion(2500)
@@ -132,6 +138,17 @@ export class Golondrina {
     if (ultimo && `${ultimo.accion}|${JSON.stringify(ultimo.parametros)}` === firmaNueva && this.ahora() - ultimo.t < 400) return
     this.memoria.registrar(accionId, memorizables, this.ctx.seccion, via)
     this.programarEvaluacion(1800)
+  }
+
+  /**
+   * El sistema anfitrión tiene una ventana modal abierta: mientras dure, Golondrina no muestra
+   * sugerencias "en vuelo" y queda detrás del fondo de la ventana.
+   */
+  pausar(pausado: boolean) {
+    if (pausado === this.pausado) return
+    this.pausado = pausado
+    this.ui?.ponerDetras(pausado)
+    if (!pausado) this.programarEvaluacion(1500)
   }
 
   /** Sincroniza la apariencia con el tema del sistema anfitrión. */
@@ -403,6 +420,7 @@ export class Golondrina {
       this.actualizarChips()
       return
     }
+    if (this.pausado) return
     if (!this.op.sugerir || this.memoria.estado.silencio) return
     if (typeof document !== 'undefined' && document.hidden) return
     const s = this.sugerencias().find((x) => x.confianza >= 0.3)

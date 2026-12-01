@@ -10,6 +10,8 @@ import { Ingreso } from '../pages/nube.page';
    Lo que simula: login por contraseña, registro (con y sin confirmación de correo), pedido de recuperación,
    cambio de contraseña, lectura paginada (tope de filas del servidor), alta/borrado con `upsert`, la regla de dueño
    por fila (RLS) y la función `replace_my_transactions` de la propuesta del PR #7 (todo o nada).
+   Verificación en dos pasos: la sesión simulada ya viene verificada (el token dice `aal2`), porque la aplicación la
+   exige para mostrar los datos. El alta del 2FA y el ingreso del código NO se simulan acá (los prueba qa/e2e-2fa).
    Lo que NO simula ni prueba: las políticas RLS reales, el SQL de `supabase/schema.sql`, el envío de correos, los
    enlaces de un solo uso y su vencimiento, los límites de intentos, el tope real de filas de un proyecto.
    Ningún dato personal ni credencial: los correos son @example.test y las contraseñas se generan en cada corrida. */
@@ -77,7 +79,7 @@ export class NubeSimulada {
 
   /* --- respuestas --- */
   private jwt(u: Usuario, exp = this.reloj() + 3600) {
-    return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: u.id, email: u.email, role: 'authenticated', aud: 'authenticated', exp })}.${randomBytes(12).toString('base64url')}`;
+    return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: u.id, email: u.email, role: 'authenticated', aud: 'authenticated', exp, aal: 'aal2', amr: [{ method: 'totp', timestamp: this.reloj() }] })}.${randomBytes(12).toString('base64url')}`;
   }
   private sesion(u: Usuario) {
     const refresh = randomBytes(8).toString('hex');
@@ -276,7 +278,9 @@ export const test = base.extend<Fixtures>({
       await page.goto('/');
       await ingreso.iniciarSesion(u.email, u.password);
       await expect(page.locator('header h1')).toBeVisible();
-      return new App(page);
+      const app = new App(page);
+      await app.dialogos.listo;
+      return app;
     });
   },
 });

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Transaction, CategoryOption } from '../types';
-import { formatCurrency, formatDateSpanish } from '../utils/formatters';
+import { formatCurrency, formatDateSpanish, formatPercent, getMonthLabel } from '../utils/formatters';
 import { CategoryIcon } from './CategoryIcon';
 import { Plus, Edit2, Trash2 } from 'lucide-react';
 
@@ -9,6 +9,9 @@ interface CategoryBreakdownProps {
   categories: CategoryOption[];
   selectedMonth: string;
   currencySymbol: string;
+  /** Pestaña elegida (Ingresos / Egresos). La guarda App porque el título de la pantalla depende de ella. */
+  filterType: 'egreso' | 'ingreso';
+  onFilterTypeChange: (tipo: 'egreso' | 'ingreso') => void;
   onOpenTransactionModal: (type?: 'egreso' | 'ingreso', categoryId?: string) => void;
   onEditTransaction: (transaction: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
@@ -19,12 +22,21 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
   categories,
   selectedMonth,
   currencySymbol,
+  filterType,
+  onFilterTypeChange: setFilterType,
   onOpenTransactionModal,
   onEditTransaction,
   onDeleteTransaction,
 }) => {
   const [selectedCategoryTab, setSelectedCategoryTab] = useState<string>('all_expenses');
-  const [filterType, setFilterType] = useState<'egreso' | 'ingreso'>('egreso');
+  const detalleRef = useRef<HTMLDivElement>(null);
+
+  // Al elegir una categoría, el detalle se abre más abajo: se lo trae a la vista.
+  useEffect(() => {
+    if (selectedCategoryTab === 'all_expenses') return;
+    const reducido = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    detalleRef.current?.scrollIntoView({ behavior: reducido ? 'auto' : 'smooth', block: 'start' });
+  }, [selectedCategoryTab]);
 
   const monthTransactions = transactions.filter((t) => t.date.startsWith(selectedMonth));
   const totalExpense = monthTransactions
@@ -76,10 +88,12 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
       <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-800 tracking-tight flex items-center gap-2">
-            Desglose por Categorías & Insumos
+            {filterType === 'egreso' ? 'Desglose por Categorías & Insumos' : 'Desglose de Ingresos por Categoría'}
           </h2>
           <p className="text-xs text-slate-500">
-            Control detallado de compras de insumos (madera, vinilo, cola, clavos, tornillos), corte láser, nafta y ferias
+            {filterType === 'egreso'
+              ? 'Control detallado de compras de insumos (madera, vinilo, cola, clavos, tornillos), corte láser, nafta y ferias'
+              : 'De dónde vienen los ingresos: ventas en ferias y trabajos personalizados por encargue'}
           </p>
         </div>
 
@@ -89,6 +103,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
               setFilterType('ingreso');
               setSelectedCategoryTab('all_expenses');
             }}
+            aria-pressed={filterType === 'ingreso'}
             className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
               filterType === 'ingreso'
                 ? 'bg-emerald-600 text-white shadow-xs'
@@ -102,6 +117,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
               setFilterType('egreso');
               setSelectedCategoryTab('all_expenses');
             }}
+            aria-pressed={filterType === 'egreso'}
             className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
               filterType === 'egreso'
                 ? 'bg-rose-600 text-white shadow-xs'
@@ -139,9 +155,9 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
             >
               {/* Top Row: Icon, Name & Percentage */}
               <div className="flex items-start justify-between gap-2 mb-3">
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <div
-                    className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-xs"
+                    className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0"
                     style={{ backgroundColor: cat.color }}
                   >
                     <CategoryIcon name={cat.icon} className="w-5 h-5" />
@@ -161,7 +177,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
                     {formatCurrency(cat.totalAmount, currencySymbol)}
                   </p>
                   <span className="text-[10px] font-bold text-slate-400">
-                    {cat.percentage.toFixed(1)}% del total
+                    {formatPercent(cat.percentage)} del total
                   </span>
                 </div>
               </div>
@@ -195,7 +211,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
 
       {/* Detailed Category Section if Selected */}
       {activeCategory && (
-        <div className="bg-white rounded-3xl p-6 border border-indigo-200 shadow-sm space-y-4">
+        <div ref={detalleRef} className="bg-white rounded-3xl p-5 sm:p-6 border border-indigo-200 shadow-sm space-y-4 scroll-mt-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div className="flex items-center gap-3">
               <div
@@ -209,7 +225,7 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
                   {activeCategory.name} — Detalle de Subcategorías
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Total acumulado en {selectedMonth}: <strong className="text-slate-800">{formatCurrency(activeCategory.totalAmount, currencySymbol)}</strong>
+                  Total acumulado en {getMonthLabel(selectedMonth).toLowerCase()}: <strong className="text-slate-800">{formatCurrency(activeCategory.totalAmount, currencySymbol)}</strong>
                 </p>
               </div>
             </div>
@@ -235,9 +251,9 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {activeCategory.subcategoriesStats.map((sub) => (
               <div key={sub.name} className="p-3.5 bg-slate-50/70 rounded-2xl border border-slate-200/80">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-bold text-slate-800">{sub.name}</span>
-                  <span className="font-extrabold font-mono text-slate-900">
+                <div className="flex justify-between items-center gap-2 text-xs">
+                  <span className="font-bold text-slate-800 min-w-0 [overflow-wrap:anywhere]">{sub.name}</span>
+                  <span className="font-extrabold font-mono text-slate-900 whitespace-nowrap">
                     {formatCurrency(sub.amount, currencySymbol)}
                   </span>
                 </div>
@@ -260,35 +276,37 @@ export const CategoryBreakdown: React.FC<CategoryBreakdownProps> = ({
               {activeCategory.transactions.map((tx) => (
                 <div
                   key={tx.id}
-                  className="p-3.5 rounded-2xl border border-slate-100 bg-slate-50/50 hover:bg-white hover:shadow-xs transition-all flex items-center justify-between text-xs"
+                  className="py-2 pl-3.5 pr-1.5 rounded-2xl border border-slate-100 bg-slate-50/50 hover:bg-white hover:shadow-xs transition-all flex items-center justify-between gap-3 text-xs"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-slate-400">{formatDateSpanish(tx.date)}</span>
-                    <span className="font-semibold text-slate-800">{tx.description}</span>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                    <span className="font-mono text-slate-400 whitespace-nowrap">{formatDateSpanish(tx.date)}</span>
+                    <span className="font-semibold text-slate-800 min-w-0 [overflow-wrap:anywhere] line-clamp-3" title={tx.description}>{tx.description}</span>
                     {tx.subcategory && (
-                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-medium">
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-medium [overflow-wrap:anywhere]">
                         {tx.subcategory}
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span className="font-extrabold font-mono text-slate-900">
+                  <div className="flex items-center gap-1 sm:gap-3 shrink-0">
+                    <span className="font-extrabold font-mono text-slate-900 whitespace-nowrap">
                       {formatCurrency(tx.amount, currencySymbol)}
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center reserva-asistente">
                       <button
                         onClick={() => onEditTransaction(tx)}
-                        className="p-1 text-slate-400 hover:text-indigo-600 rounded-md"
+                        className="boton-icono text-slate-400 hover:text-indigo-600 hover:bg-slate-100"
                         title="Editar"
+                        aria-label={`Editar ${tx.description || tx.categoryName}`.slice(0, 90)}
                       >
-                        <Edit2 className="w-3.5 h-3.5" />
+                        <Edit2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                       <button
                         onClick={() => onDeleteTransaction(tx.id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded-md"
+                        className="boton-icono text-slate-400 hover:text-rose-600 hover:bg-slate-100"
                         title="Eliminar"
+                        aria-label={`Eliminar ${tx.description || tx.categoryName}`.slice(0, 90)}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>

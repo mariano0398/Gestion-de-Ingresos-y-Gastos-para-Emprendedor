@@ -18,6 +18,30 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Los id los genera la app ("tx-<uuid>"): así un alta hecha sin conexión se puede reintentar sin
+-- duplicarse. Si alguna vez llega una fila sin id, la base le pone uno con el mismo formato.
+ALTER TABLE public.transactions ALTER COLUMN id SET DEFAULT ('tx-' || gen_random_uuid()::text);
+
+-- Largo máximo de los textos: los mismos límites que el formulario (src/utils/validacion.ts).
+-- Sin esto, un concepto de miles de caracteres rompía las tablas de la app.
+-- NOT VALID: no revisa las filas que ya existían; sí todas las altas y ediciones nuevas.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'transactions_largo_textos') THEN
+    ALTER TABLE public.transactions ADD CONSTRAINT transactions_largo_textos CHECK (
+      char_length(id) <= 80
+      AND char_length(coalesce(category_id, '')) <= 80
+      AND char_length(coalesce(category_name, '')) <= 120
+      AND char_length(coalesce(subcategory, '')) <= 60
+      AND char_length(coalesce(description, '')) <= 200
+      AND char_length(payment_method) <= 30
+      AND char_length(coalesce(supplier_or_client, '')) <= 80
+      AND char_length(coalesce(receipt_number, '')) <= 40
+    ) NOT VALID;
+  END IF;
+END
+$$;
+
 -- Si la tabla ya existía de antes (sin dueño), se agrega la columna.
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS user_id UUID DEFAULT auth.uid() REFERENCES auth.users (id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS transactions_user_date_idx ON public.transactions (user_id, date);
