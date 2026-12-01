@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Transaction, CategoryOption } from './types';
 import { 
   loadTransactions, 
@@ -28,17 +28,23 @@ import {
   getTodayDateString, 
   formatCurrency, 
   getMonthLabel,
+  getShortMonthLabel,
   formatFullDateSpanish
 } from './utils/formatters';
-
-import { Dashboard } from './components/Dashboard';
-import { DailyView } from './components/DailyView';
-import { CategoryBreakdown } from './components/CategoryBreakdown';
-import { TransactionsTable } from './components/TransactionsTable';
-import { TransactionModal } from './components/TransactionModal';
-import { ExportModal } from './components/ExportModal';
-import { ResetDataModal } from './components/ResetDataModal';
+import { AVISO_MONTO, LIMITES, montoValido, recortar, redondearMonto, validarFecha } from './utils/validacion';
+import { nombreDelMedio } from './utils/mediosDePago';
+import { alCambiarModales } from './hooks/useModal';
+import { Dialogos, confirmar } from './components/Dialogos';
 import { getSampleTransactions } from './data/sampleTransactions';
+
+// Cada vista y cada ventana se descarga recién cuando se usa (antes todo iba en un solo archivo de 1 MB).
+const Dashboard = lazy(() => import('./components/Dashboard').then((m) => ({ default: m.Dashboard })));
+const DailyView = lazy(() => import('./components/DailyView').then((m) => ({ default: m.DailyView })));
+const CategoryBreakdown = lazy(() => import('./components/CategoryBreakdown').then((m) => ({ default: m.CategoryBreakdown })));
+const TransactionsTable = lazy(() => import('./components/TransactionsTable').then((m) => ({ default: m.TransactionsTable })));
+const TransactionModal = lazy(() => import('./components/TransactionModal').then((m) => ({ default: m.TransactionModal })));
+const ExportModal = lazy(() => import('./components/ExportModal').then((m) => ({ default: m.ExportModal })));
+const ResetDataModal = lazy(() => import('./components/ResetDataModal').then((m) => ({ default: m.ResetDataModal })));
 import { DEFAULT_CATEGORIES } from './data/initialCategories';
 import { 
   LayoutDashboard, 
@@ -53,14 +59,41 @@ import {
   ChevronRight, 
   Menu, 
   X,
-  Phone,
-  Hammer,
   LogOut,
   AlertTriangle
 } from 'lucide-react';
 
 /** Id único de un movimiento (no se repite entre equipos ni entre cuentas). */
 const nuevoId = () => `tx-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
+
+type Vista = 'dashboard' | 'daily' | 'categories' | 'history';
+
+// Cada vista tiene su dirección: se puede recargar, compartir y usar el botón Atrás.
+const RUTAS: Record<Vista, string> = {
+  dashboard: '#/',
+  daily: '#/diario',
+  categories: '#/insumos',
+  history: '#/historial',
+};
+
+function vistaDeLaDireccion(): Vista | null {
+  const hash = window.location.hash;
+  if (hash === '' || hash === '#') return 'dashboard';
+  const vista = (Object.keys(RUTAS) as Vista[]).find((v) => RUTAS[v] === hash);
+  return vista ?? null;
+}
+
+/** Días que tiene un mes "AAAA-MM". */
+const diasDelMes = (mes: string) => {
+  const [a, m] = mes.split('-').map(Number);
+  return new Date(a, m, 0).getDate();
+};
+
+const Cargando = () => (
+  <div className="py-16 text-center text-sm text-slate-400" role="status">
+    Cargando…
+  </div>
+);
 
 export default function App() {
   // En modo nube los datos salen de Supabase (nunca los de ejemplo ni los
@@ -72,7 +105,36 @@ export default function App() {
   const currencySymbol = '$'; // Pesos argentinos únicamente
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateString());
-  const [currentView, setCurrentView] = useState<'dashboard' | 'daily' | 'categories' | 'history'>('dashboard');
+  const [currentView, setVista] = useState<Vista>(() => vistaDeLaDireccion() ?? 'dashboard');
+  // Pestaña elegida en Insumos & Categorías (el título de la pantalla depende de ella).
+  const [tipoCategorias, setTipoCategorias] = useState<'egreso' | 'ingreso'>('egreso');
+  const cuerpoRef = useRef<HTMLDivElement>(null);
+
+  const setCurrentView = useCallback((vista: Vista) => {
+    setVista(vista);
+    if (window.location.hash !== RUTAS[vista] && !(vista === 'dashboard' && window.location.hash === '')) {
+      window.history.pushState(null, '', RUTAS[vista]);
+    }
+  }, []);
+
+  // Botones Atrás / Adelante del navegador y direcciones escritas a mano.
+  useEffect(() => {
+    const alNavegar = () => {
+      const vista = vistaDeLaDireccion();
+      if (vista) setVista(vista);
+    };
+    window.addEventListener('popstate', alNavegar);
+    window.addEventListener('hashchange', alNavegar);
+    return () => {
+      window.removeEventListener('popstate', alNavegar);
+      window.removeEventListener('hashchange', alNavegar);
+    };
+  }, []);
+
+  // Cada vista abre desde arriba (antes heredaba el scroll de la anterior).
+  useEffect(() => {
+    cuerpoRef.current?.scrollTo(0, 0);
+  }, [currentView]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
   // Modals state
@@ -88,7 +150,12 @@ export default function App() {
 
   useEffect(() => {
     asistente.montar();
-    return () => asistente.destruir();
+    // Con una ventana abierta, Golondrina no muestra avisos ni deja su panel encima.
+    const soltar = alCambiarModales((abiertas) => asistente.pausar(abiertas > 0));
+    return () => {
+      soltar();
+      asistente.destruir();
+    };
   }, []);
 
   // Contexto para Golondrina: pantalla actual y mes que se está mirando.
@@ -150,21 +217,24 @@ export default function App() {
     if (isSupabaseConfigured) saveCategoriesToSupabase(next).then(handleCloudResult);
   };
 
-  const handlePrevMonth = () => {
-    const [year, month] = selectedMonth.split('-').map(Number);
-    const date = new Date(year, month - 2, 1);
-    const newYear = date.getFullYear();
-    const newMonth = String(date.getMonth() + 1).padStart(2, '0');
-    setSelectedMonth(`${newYear}-${newMonth}`);
-  };
+  // El mes del encabezado y el día de «Registro por Día» van siempre juntos.
+  const cambiarMes = useCallback((mes: string) => {
+    setSelectedMonth(mes);
+    setSelectedDate((actual) => {
+      if (actual.startsWith(mes)) return actual;
+      if (mes === getCurrentMonthKey()) return getTodayDateString();
+      const dia = Math.min(Number(actual.slice(8, 10)) || 1, diasDelMes(mes));
+      return `${mes}-${String(dia).padStart(2, '0')}`;
+    });
+  }, []);
 
-  const handleNextMonth = () => {
+  const moverMes = (delta: number) => {
     const [year, month] = selectedMonth.split('-').map(Number);
-    const date = new Date(year, month, 1);
-    const newYear = date.getFullYear();
-    const newMonth = String(date.getMonth() + 1).padStart(2, '0');
-    setSelectedMonth(`${newYear}-${newMonth}`);
+    const date = new Date(year, month - 1 + delta, 1);
+    cambiarMes(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`);
   };
+  const handlePrevMonth = () => moverMes(-1);
+  const handleNextMonth = () => moverMes(1);
 
   const handleOpenAddTx = (type: 'egreso' | 'ingreso' = 'egreso', customDate?: string) => {
     setEditingTransaction(null);
@@ -187,46 +257,68 @@ export default function App() {
     setIsTxModalOpen(true);
   };
 
-  const handleDeleteTx = (id: string) => {
-    if (window.confirm('¿Estás seguro de que deseas eliminar este registro?')) {
-      setTransactions((prev) => prev.filter((t) => t.id !== id));
-      deleteTransactionFromSupabase(id).then(handleCloudResult);
-    }
+  const handleDeleteTx = async (id: string) => {
+    const tx = transactions.find((t) => t.id === id);
+    const acepta = await confirmar({
+      titulo: 'Eliminar registro',
+      mensaje: '¿Estás seguro de que deseas eliminar este registro?',
+      detalle: tx ? `${tx.description || tx.categoryName} · ${tx.type === 'ingreso' ? '+' : '-'}${formatCurrency(tx.amount, currencySymbol)}` : undefined,
+      aceptar: 'Eliminar',
+      peligro: true,
+    });
+    if (!acepta) return;
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    deleteTransactionFromSupabase(id).then(handleCloudResult);
   };
 
-  const handleSaveTx = (
+  /**
+   * Guarda un movimiento nuevo o editado. Devuelve el resultado para que el
+   * formulario sepa si puede limpiarse o cerrarse: si la nube lo rechaza, en
+   * pantalla no cambia nada y la persona no pierde lo que cargó.
+   */
+  const handleSaveTx = async (
     txData: Omit<Transaction, 'id' | 'createdAt'>,
     editingId?: string
-  ) => {
+  ): Promise<Result> => {
+    const amount = redondearMonto(Number(txData.amount));
+    if (!montoValido(amount)) return { ok: false, error: AVISO_MONTO };
+    const fecha = validarFecha(txData.date);
+    if (fecha.ok === false) return { ok: false, error: fecha.error };
+
+    const existing = editingId ? transactions.find((t) => t.id === editingId) : undefined;
+    const tx: Transaction = {
+      ...txData,
+      amount,
+      description: recortar(txData.description, LIMITES.concepto) ?? '',
+      subcategory: recortar(txData.subcategory, LIMITES.subtipo),
+      supplierOrClient: recortar(txData.supplierOrClient, LIMITES.cliente),
+      receiptNumber: recortar(txData.receiptNumber, LIMITES.comprobante),
+      id: editingId ?? nuevoId(),
+      createdAt: existing?.createdAt || Date.now(),
+    };
+
+    const result = await syncTransactionToSupabase(tx);
+    if (!result.ok) return result;
+    if (result.pendiente) {
+      setSyncError('Sin conexión: el cambio quedó guardado en este equipo y se sube solo cuando vuelva internet.');
+    }
+
     if (editingId) {
-      const existing = transactions.find((t) => t.id === editingId);
-      const updatedTx: Transaction = {
-        ...txData,
-        id: editingId,
-        createdAt: existing?.createdAt || Date.now(),
-      };
-      setTransactions((prev) =>
-        prev.map((t) => (t.id === editingId ? updatedTx : t))
-      );
-      syncTransactionToSupabase(updatedTx).then(handleCloudResult);
+      setTransactions((prev) => prev.map((t) => (t.id === editingId ? tx : t)));
     } else {
-      const newTx: Transaction = {
-        ...txData,
-        id: nuevoId(),
-        createdAt: Date.now(),
-      };
-      setTransactions((prev) => [newTx, ...prev]);
-      syncTransactionToSupabase(newTx).then(handleCloudResult);
+      setTransactions((prev) => [tx, ...prev]);
       // Golondrina aprende qué se registra (rubro), no el monto.
-      asistente.registrar(newTx.type === 'ingreso' ? 'registrar-ingreso' : 'registrar-egreso', {
-        rubro: newTx.subcategory || newTx.categoryName,
+      asistente.registrar(tx.type === 'ingreso' ? 'registrar-ingreso' : 'registrar-egreso', {
+        rubro: tx.subcategory || tx.categoryName,
       });
 
-      const txMonth = txData.date.slice(0, 7);
+      const txMonth = tx.date.slice(0, 7);
       if (txMonth !== selectedMonth) {
-        setSelectedMonth(txMonth);
+        cambiarMes(txMonth);
+        setSelectedDate(tx.date);
       }
     }
+    return result;
   };
 
   // Restaurar / restablecer también se aplica en la nube (antes solo en el
@@ -273,9 +365,14 @@ export default function App() {
       selectedMonth,
       currentView,
       setCurrentView,
-      setSelectedMonth,
+      setSelectedMonth: cambiarMes,
       setSelectedDate,
-      guardar: (tx) => handleSaveTx(tx),
+      // El asistente responde enseguida; si la nube rechaza el movimiento, se avisa arriba.
+      guardar: (tx) => {
+        handleSaveTx(tx).then((r) => {
+          if (!r.ok) setSyncError(r.error || 'No se pudo guardar el movimiento.');
+        });
+      },
       abrirFormulario: (tipo, categoryId, sub, monto) => {
         setEditingTransaction(null);
         setModalDefaultType(tipo);
@@ -309,10 +406,16 @@ export default function App() {
       title: 'Registro Diario',
       subtitle: `Detalle por día del calendario (${formatFullDateSpanish(selectedDate)})`,
     },
-    categories: {
-      title: 'Desglose de Egresos & Rubros',
-      subtitle: 'Insumos (Madera, Vinilo, Cola, Clavos, Tornillos), Corte Láser, Nafta y Feria',
-    },
+    categories:
+      tipoCategorias === 'egreso'
+        ? {
+            title: 'Desglose de Egresos & Rubros',
+            subtitle: 'Insumos (Madera, Vinilo, Cola, Clavos, Tornillos), Corte Láser, Nafta y Feria',
+          }
+        : {
+            title: 'Desglose de Ingresos & Rubros',
+            subtitle: 'Ventas en ferias y trabajos personalizados por encargue',
+          },
     history: {
       title: 'Historial de Movimientos',
       subtitle: 'Registro completo de transacciones con filtros avanzados y exportación',
@@ -363,8 +466,9 @@ export default function App() {
           </button>
         </div>
 
-        {/* Navigation Menu */}
-        <nav className="flex-1 px-4 space-y-1.5 mt-4 overflow-y-auto no-scrollbar">
+        {/* El menú y el recuadro de balance hacen scroll juntos: en pantallas bajas no queda ninguna opción escondida */}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+        <nav aria-label="Menú principal" className="flex-1 px-4 space-y-1.5 mt-4 pb-4">
           <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Navegación
           </div>
@@ -502,7 +606,7 @@ export default function App() {
         </nav>
 
         {/* Sidebar Monthly Balance Box */}
-        <div className="p-4 border-t border-slate-800">
+        <div className="p-4 border-t border-slate-800 shrink-0">
           <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700/40 backdrop-blur-xs">
             <div className="flex items-center justify-between">
               <p className="text-xs text-slate-400 uppercase font-semibold tracking-wider">
@@ -535,6 +639,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        </div>
       </aside>
 
       {/* Main Content Viewport */}
@@ -544,51 +649,58 @@ export default function App() {
         <header className="h-20 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between shrink-0 z-10 shadow-xs">
           
           {/* Left Title & Mobile Toggle */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
-              className="p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg lg:hidden hover:bg-slate-100"
+              className="w-10 h-10 -ml-2 inline-flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-lg lg:hidden hover:bg-slate-100"
               title="Abrir menú"
+              aria-label="Abrir menú"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
-            <div className="flex flex-col">
-              <h1 className="text-lg sm:text-2xl font-bold text-slate-800 tracking-tight leading-tight">
+            <div className="flex flex-col min-w-0">
+              <h1 className="text-lg sm:text-2xl font-bold text-slate-800 tracking-tight leading-tight truncate">
                 {viewTitles[currentView]?.title || 'Vista General'}
               </h1>
-              <p className="text-xs sm:text-sm text-slate-500 hidden sm:block">
+              <p className="text-xs sm:text-sm text-slate-500 hidden sm:block truncate">
                 {viewTitles[currentView]?.subtitle || 'Control diario y mensual'}
               </p>
             </div>
           </div>
 
           {/* Right Controls & Actions */}
-          <div className="flex items-center space-x-2 sm:space-x-4">
+          <div className="flex items-center space-x-2 sm:space-x-4 shrink-0">
             
-            {/* Month Navigator Pill */}
+            {/* Month Navigator Pill: en el Historial no se muestra porque ahí no filtra nada (tiene su propio rango de fechas) */}
+            {currentView !== 'history' && (
             <div className="flex items-center bg-slate-100/90 rounded-full p-1 border border-slate-200 shadow-xs">
               <button
                 onClick={handlePrevMonth}
                 id="btn-header-prev-month"
-            data-golondrina="mes-anterior"
+                data-golondrina="mes-anterior"
                 title="Mes anterior"
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-full transition-all"
+                aria-label="Mes anterior"
+                className="w-10 h-10 inline-flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-white rounded-full transition-all"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
               </button>
-              <span className="text-xs font-bold text-slate-700 px-2 sm:px-3 whitespace-nowrap">
-                {getMonthLabel(selectedMonth)}
+              {/* En celular va abreviado ("Nov 2026") para que entre el título de la vista */}
+              <span className="text-xs font-bold text-slate-700 px-1 sm:px-3 whitespace-nowrap" aria-live="polite">
+                <span className="sm:hidden" aria-hidden="true">{getShortMonthLabel(selectedMonth)}</span>
+                <span className="max-sm:sr-only" data-mes-completo>{getMonthLabel(selectedMonth)}</span>
               </span>
               <button
                 onClick={handleNextMonth}
                 id="btn-header-next-month"
-            data-golondrina="mes-siguiente"
+                data-golondrina="mes-siguiente"
                 title="Mes siguiente"
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-full transition-all"
+                aria-label="Mes siguiente"
+                className="w-10 h-10 inline-flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-white rounded-full transition-all"
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
+            )}
 
             {/* Quick Action Buttons - Ingreso first, then Egreso (en celular se usa el + de abajo) */}
             <div className="hidden sm:flex items-center space-x-1.5 sm:space-x-2">
@@ -616,7 +728,7 @@ export default function App() {
         {syncError && (
           <div role="alert" className="mx-4 sm:mx-8 mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">
             <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-            <span className="flex-1">{syncError}</span>
+            <span className="flex-1 [overflow-wrap:anywhere]">{syncError}</span>
             <button onClick={() => setSyncError(null)} className="text-rose-500 hover:text-rose-700" aria-label="Cerrar aviso">✕</button>
           </div>
         )}
@@ -626,9 +738,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Scrollable View Body - with mobile bottom padding */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 pb-24 lg:pb-8">
+        {/* Scrollable View Body. Desde 640 px se reserva a la derecha la columna del botón del asistente
+            (antes tapaba el botón Eliminar); en celular la reservan las filas con `reserva-asistente`. */}
+        <div ref={cuerpoRef} id="cuerpo-de-vista" className="flex-1 overflow-y-auto p-3 sm:p-6 sm:pr-20 lg:p-8 lg:pr-20 pb-28 sm:pb-28 lg:pb-8">
           <div className="max-w-7xl mx-auto space-y-6">
+            <Suspense fallback={<Cargando />}>
             {currentView === 'dashboard' && (
               <Dashboard
                 transactions={transactions}
@@ -637,7 +751,7 @@ export default function App() {
                 currencySymbol={currencySymbol}
                 onOpenTransactionModal={handleOpenAddTxWithCategory}
                 onSelectDay={(d) => {
-                  setSelectedDate(d);
+                  handleDateChangeFromDaily(d);
                   setCurrentView('daily');
                 }}
                 onEditTransaction={handleEditTx}
@@ -665,6 +779,8 @@ export default function App() {
                 categories={categories}
                 selectedMonth={selectedMonth}
                 currencySymbol={currencySymbol}
+                filterType={tipoCategorias}
+                onFilterTypeChange={setTipoCategorias}
                 onOpenTransactionModal={handleOpenAddTxWithCategory}
                 onEditTransaction={handleEditTx}
                 onDeleteTransaction={handleDeleteTx}
@@ -681,18 +797,20 @@ export default function App() {
                 onDeleteTransaction={handleDeleteTx}
                 onExportCSV={() => {
                   asistente.registrar('exportar-excel');
-                  exportTransactionsToCSV(transactions);
+                  exportTransactionsToCSV(transactions, 'completo');
                 }}
                 filtroExterno={filtroHistorial}
                 onOpenResetModal={() => setIsResetModalOpen(true)}
               />
             )}
+            </Suspense>
           </div>
         </div>
 
         {/* Mobile Bottom Navigation Bar (Mobile First Thumb UX) */}
         <nav 
           id="mobile-bottom-nav"
+          aria-label="Vistas"
           className="lg:hidden fixed bottom-0 inset-x-0 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-around px-2 py-2 text-[10px] font-semibold text-slate-400 shadow-2xl"
         >
           <button
@@ -723,8 +841,9 @@ export default function App() {
             onClick={() => handleOpenAddTx('ingreso')}
             className="flex flex-col items-center justify-center -mt-4 w-12 h-12 rounded-full bg-emerald-600 text-white shadow-lg shadow-emerald-600/40 active:scale-95 transition-transform"
             title="Registrar Ingreso"
+            aria-label="Registrar ingreso"
           >
-            <Plus className="w-6 h-6" />
+            <Plus className="w-6 h-6" aria-hidden="true" />
           </button>
 
           <button
@@ -753,7 +872,9 @@ export default function App() {
         </nav>
       </main>
 
+      <Suspense fallback={null}>
       {/* Transaction Add / Edit Modal */}
+      {isTxModalOpen && (
       <TransactionModal
         isOpen={isTxModalOpen}
         onClose={() => setIsTxModalOpen(false)}
@@ -767,8 +888,10 @@ export default function App() {
         defaultAmount={modalDefaultCategory?.amount}
         currencySymbol={currencySymbol}
       />
+      )}
 
       {/* Export & Backup Modal */}
+      {isExportOpen && (
       <ExportModal
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}
@@ -782,8 +905,10 @@ export default function App() {
           setIsResetModalOpen(true);
         }}
       />
+      )}
 
       {/* Reset Data Modal */}
+      {isResetModalOpen && (
       <ResetDataModal
         isOpen={isResetModalOpen}
         onClose={() => setIsResetModalOpen(false)}
@@ -792,6 +917,11 @@ export default function App() {
         onResetCategories={handleResetCategories}
         totalTransactionsCount={transactions.length}
       />
+      )}
+      </Suspense>
+
+      {/* Diálogos propios de confirmación y aviso */}
+      <Dialogos />
 
       {/* Printable Report View (Visible only during print preview) */}
       <div className="hidden print:block fixed inset-0 bg-white p-8 z-50 text-black">
@@ -803,7 +933,7 @@ export default function App() {
               className="w-12 h-12 rounded-lg object-cover border"
             />
             <div>
-              <h1 className="text-xl font-black uppercase tracking-tight">{BRAND.name} - {BRAND.tagline}</h1>
+              <p className="text-xl font-black uppercase tracking-tight">{BRAND.name} - {BRAND.tagline}</p>
               <p className="text-xs text-gray-600">Período: {getMonthLabel(selectedMonth)}</p>
             </div>
           </div>
@@ -850,8 +980,8 @@ export default function App() {
                 <td className="p-2">{t.date}</td>
                 <td className="p-2">{t.type === 'ingreso' ? 'Ingreso' : 'Egreso'}</td>
                 <td className="p-2">{t.categoryName} {t.subcategory ? `(${t.subcategory})` : ''}</td>
-                <td className="p-2">{t.description}</td>
-                <td className="p-2">{t.paymentMethod}</td>
+                <td className="p-2 [overflow-wrap:anywhere]">{t.description}</td>
+                <td className="p-2">{nombreDelMedio(t.paymentMethod)}</td>
                 <td className="p-2 text-right font-bold">
                   {t.type === 'ingreso' ? '+' : '-'}{formatCurrency(t.amount, currencySymbol)}
                 </td>

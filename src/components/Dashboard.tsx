@@ -1,36 +1,36 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, lazy, Suspense } from 'react';
 import { Transaction, CategoryOption, PaymentMethod, TransactionType } from '../types';
-import { formatCurrency, formatDateSpanish, getTodayDateString } from '../utils/formatters';
+import { formatCurrency, formatDateSpanish, formatPercent, getMonthLabel, getTodayDateString } from '../utils/formatters';
+import { LIMITES, MONTO_MAX, MONTO_MIN, validarMonto } from '../utils/validacion';
+import { MEDIOS_DE_PAGO, MEDIO_POR_DEFECTO } from '../utils/mediosDePago';
 import { CategoryIcon } from './CategoryIcon';
 import { 
-  TrendingUp, 
-  TrendingDown, 
-  Wallet, 
-  Percent, 
   Plus, 
   ArrowUpRight, 
   ArrowDownRight,
   Sparkles,
   Layers,
-  Fuel,
   Store,
-  Zap,
   CheckCircle2,
   Edit2,
   Trash2,
-  CircleDollarSign
+  CircleDollarSign,
+  BarChart3,
+  Loader2
 } from 'lucide-react';
-import { 
-  ResponsiveContainer, 
-  BarChart, 
-  Bar, 
-  XAxis, 
-  YAxis, 
-  Tooltip, 
-  PieChart, 
-  Pie, 
-  Cell 
-} from 'recharts';
+
+// Los gráficos (y su librería) se descargan aparte, después de mostrar el resto de la pantalla.
+const GraficoDiario = lazy(() => import('./DashboardCharts').then((m) => ({ default: m.GraficoDiario })));
+const GraficoEgresos = lazy(() => import('./DashboardCharts').then((m) => ({ default: m.GraficoEgresos })));
+
+const CargandoGrafico = () => (
+  <div className="h-full w-full flex items-center justify-center text-xs text-slate-400" role="status">
+    Cargando gráfico…
+  </div>
+);
+
+/** Resultado de guardar: lo devuelve App para saber si se puede limpiar el formulario. */
+type ResultadoGuardar = { ok: boolean; error?: string; pendiente?: boolean };
 
 interface DashboardProps {
   transactions: Transaction[];
@@ -41,7 +41,7 @@ interface DashboardProps {
   onSelectDay: (dateStr: string) => void;
   onEditTransaction: (transaction: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
-  onSaveDirectTransaction?: (txData: Omit<Transaction, 'id' | 'createdAt'>) => void;
+  onSaveDirectTransaction?: (txData: Omit<Transaction, 'id' | 'createdAt'>) => Promise<ResultadoGuardar> | void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -60,8 +60,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [quickDesc, setQuickDesc] = useState<string>('');
   const [quickCategoryId, setQuickCategoryId] = useState<string>('');
   const [quickAmount, setQuickAmount] = useState<string>('');
-  const [quickPaymentMethod, setQuickPaymentMethod] = useState<PaymentMethod>('efectivo');
+  const [quickPaymentMethod, setQuickPaymentMethod] = useState<PaymentMethod>(MEDIO_POR_DEFECTO);
   const [quickSuccess, setQuickSuccess] = useState<boolean>(false);
+  const [quickSaving, setQuickSaving] = useState<boolean>(false);
+  // Un instante después de guardar el botón sigue bloqueado: los clics "en camino" no envían de nuevo.
+  const [quickLocked, setQuickLocked] = useState<boolean>(false);
+  const [quickError, setQuickError] = useState<string>('');
+  // Un solo guardado por vez: el doble clic no crea registros repetidos.
+  const guardandoRef = useRef(false);
 
   // Month transactions
   const monthTransactions = transactions.filter((t) => t.date.startsWith(selectedMonth));
@@ -76,7 +82,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     .reduce((acc, t) => acc + t.amount, 0);
 
   const netBalance = totalIncome - totalExpense;
-  const profitMargin = totalIncome > 0 ? ((netBalance / totalIncome) * 100).toFixed(1) : '0';
+  const profitMargin = totalIncome > 0 ? formatPercent((netBalance / totalIncome) * 100) : formatPercent(0, 0);
+  const expenseCount = monthTransactions.filter((t) => t.type === 'egreso').length;
 
   // Insumos & Corte Láser
   const insumosMateriales = monthTransactions
@@ -157,35 +164,59 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [quickType, availableQuickCats]);
 
-  const handleQuickSubmit = (e: React.FormEvent) => {
+  const handleQuickSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amountNum = parseFloat(quickAmount);
-    if (isNaN(amountNum) || amountNum <= 0) {
-      alert('Por favor ingrese un monto válido mayor a 0');
+    if (guardandoRef.current) return;
+    const monto = validarMonto(quickAmount);
+    if (monto.ok === false) {
+      setQuickError(monto.error);
+      document.getElementById('quick-amount')?.focus();
       return;
     }
     const cat = categories.find((c) => c.id === quickCategoryId) || availableQuickCats[0];
     if (!cat) return;
 
-    if (onSaveDirectTransaction) {
-      onSaveDirectTransaction({
+    if (!onSaveDirectTransaction) {
+      onOpenTransactionModal(quickType, quickCategoryId);
+      return;
+    }
+
+    guardandoRef.current = true;
+    setQuickSaving(true);
+    setQuickError('');
+    let resultado: ResultadoGuardar;
+    try {
+      resultado = (await onSaveDirectTransaction({
         date: getTodayDateString(),
         type: quickType,
         categoryId: cat.id,
         categoryName: cat.name,
         subcategory: cat.subcategories[0] || '',
         description: quickDesc.trim() || cat.name,
-        amount: amountNum,
+        amount: monto.valor,
         paymentMethod: quickPaymentMethod,
-      });
-
-      setQuickAmount('');
-      setQuickDesc('');
-      setQuickSuccess(true);
-      setTimeout(() => setQuickSuccess(false), 2500);
-    } else {
-      onOpenTransactionModal(quickType, quickCategoryId);
+      })) ?? { ok: true };
+    } catch {
+      resultado = { ok: false, error: 'No se pudo guardar el movimiento. Probá de nuevo.' };
     }
+    setQuickSaving(false);
+
+    if (!resultado.ok) {
+      // No se limpia nada: la persona corrige y vuelve a guardar sin cargar todo otra vez.
+      guardandoRef.current = false;
+      setQuickError(resultado.error || 'No se pudo guardar el movimiento. Probá de nuevo.');
+      return;
+    }
+
+    setQuickAmount('');
+    setQuickDesc('');
+    setQuickSuccess(true);
+    setQuickLocked(true);
+    setTimeout(() => {
+      guardandoRef.current = false;
+      setQuickLocked(false);
+    }, 600);
+    setTimeout(() => setQuickSuccess(false), 2500);
   };
 
   // Recent transactions for this month
@@ -209,43 +240,45 @@ export const Dashboard: React.FC<DashboardProps> = ({
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
         
         {/* KPI 1: Ingresos Mes */}
-        <div className="bg-white p-5 lg:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow">
+        <div className="bg-white p-5 2xl:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow min-w-0">
           <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
             Ingresos del Mes
           </p>
-          <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight">
+          <p className="text-2xl sm:text-3xl lg:text-[1.65rem] 2xl:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight whitespace-nowrap">
             {formatCurrency(totalIncome, currencySymbol)}
           </p>
           <div className="flex items-center mt-2.5 text-emerald-600 text-xs font-semibold">
             <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
             <span>
-              {totalIncome > 0 ? `Margen sobre ventas: ${profitMargin}%` : 'Sin ingresos'}
+              {totalIncome > 0 ? `Margen sobre ventas: ${profitMargin}` : 'Sin ingresos'}
             </span>
           </div>
         </div>
 
         {/* KPI 2: Egresos Mes */}
-        <div className="bg-white p-5 lg:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow">
+        <div className="bg-white p-5 2xl:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow min-w-0">
           <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
             Egresos del Mes
           </p>
-          <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight">
+          <p className="text-2xl sm:text-3xl lg:text-[1.65rem] 2xl:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight whitespace-nowrap">
             {formatCurrency(totalExpense, currencySymbol)}
           </p>
           <div className="flex items-center mt-2.5 text-rose-600 text-xs font-semibold">
             <ArrowDownRight className="w-3.5 h-3.5 mr-1" />
             <span>
-              {monthTransactions.filter(t => t.type === 'egreso').length} registros de egreso
+              {expenseCount === 0
+                ? 'Sin egresos'
+                : `${expenseCount} ${expenseCount === 1 ? 'registro' : 'registros'} de egreso`}
             </span>
           </div>
         </div>
 
         {/* KPI 3: Insumos & Láser */}
-        <div className="bg-white p-5 lg:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow">
+        <div className="bg-white p-5 2xl:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow min-w-0">
           <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
             Insumos & Corte Láser
           </p>
-          <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight">
+          <p className="text-2xl sm:text-3xl lg:text-[1.65rem] 2xl:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight whitespace-nowrap">
             {formatCurrency(insumosMateriales, currencySymbol)}
           </p>
           <div className="flex items-center mt-2.5 text-indigo-600 text-xs font-semibold">
@@ -255,11 +288,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         {/* KPI 4: Balance Neto */}
-        <div className="bg-white p-5 lg:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow">
+        <div className="bg-white p-5 2xl:p-6 rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-shadow min-w-0">
           <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
             Balance Neto
           </p>
-          <p className={`text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight ${
+          <p className={`text-2xl sm:text-3xl lg:text-[1.65rem] 2xl:text-3xl font-extrabold mt-1 tracking-tight whitespace-nowrap ${
             netBalance >= 0 ? 'text-emerald-600' : 'text-rose-600'
           }`}>
             {netBalance >= 0 ? '+' : ''}{formatCurrency(netBalance, currencySymbol)}
@@ -285,7 +318,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   Registros Recientes del Mes
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Últimos movimientos registrados en {selectedMonth}
+                  Últimos movimientos registrados en {getMonthLabel(selectedMonth).toLowerCase()}
                 </p>
               </div>
               <button 
@@ -298,14 +331,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse" aria-label="Registros recientes del mes">
                 <thead className="bg-slate-50/70 sticky top-0 border-b border-slate-100">
                   <tr className="text-[11px] uppercase text-slate-500 font-bold tracking-wider">
                     <th className="px-3 2xl:px-6 py-3.5">Fecha</th>
-                    <th className="px-3 2xl:px-6 py-3.5">Concepto / Detalle</th>
-                    <th className="px-3 2xl:px-6 py-3.5">Categoría</th>
-                    <th className="px-3 2xl:px-6 py-3.5 text-right">Monto</th>
-                    <th className="px-2 2xl:px-2 2xl:px-4 py-3.5 text-center">Acciones</th>
+                    <th className="px-2 2xl:px-6 py-3.5">Concepto / Detalle</th>
+                    <th className="px-2 2xl:px-6 py-3.5 hidden 2xl:table-cell">Categoría</th>
+                    <th className="px-2 2xl:px-6 py-3.5 text-right">Monto</th>
+                    <th className="px-1 2xl:px-4 py-3.5 text-center">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -320,41 +353,48 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   ) : (
                     recentTransactions.map((tx) => (
                       <tr key={tx.id} className="text-slate-700 hover:bg-slate-50/70 transition-colors">
-                        <td className="px-3 2xl:px-6 py-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        <td className="pl-3 pr-2 2xl:px-6 py-4 font-mono text-xs text-slate-500 whitespace-nowrap">
                           {formatDateSpanish(tx.date)}
                         </td>
-                        <td className="px-3 2xl:px-6 py-4">
-                          <p className="font-semibold text-slate-900 leading-snug">{tx.description}</p>
+                        <td className="px-2 2xl:px-6 py-4 min-w-[9rem]">
+                          <p className="font-semibold text-slate-900 leading-snug [overflow-wrap:anywhere] line-clamp-3" title={tx.description}>{tx.description}</p>
                           {tx.subcategory && (
-                            <p className="text-xs text-slate-500 mt-0.5">{tx.subcategory}</p>
+                            <p className="text-xs text-slate-500 mt-0.5 [overflow-wrap:anywhere] line-clamp-2">{tx.subcategory}</p>
                           )}
+                          {/* En pantallas medianas la categoría va acá, debajo del concepto, para que entren el monto y las acciones */}
+                          <span className={`2xl:hidden mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border ${getCategoryBadgeClass(tx.categoryId, tx.type)}`}>
+                            <CategoryIcon name={categories.find(c => c.id === tx.categoryId)?.icon || 'CircleDot'} className="w-3 h-3 shrink-0" />
+                            <span className="[overflow-wrap:anywhere]">{tx.categoryName}</span>
+                          </span>
                         </td>
-                        <td className="px-3 2xl:px-6 py-4 whitespace-nowrap">
+                        <td className="px-2 2xl:px-6 py-4 whitespace-nowrap hidden 2xl:table-cell">
                           <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${getCategoryBadgeClass(tx.categoryId, tx.type)}`}>
-                            <CategoryIcon name={categories.find(c => c.id === tx.categoryId)?.icon || 'CircleDot'} className="w-3.5 h-3.5" />
+                            <CategoryIcon name={categories.find(c => c.id === tx.categoryId)?.icon || 'CircleDot'} className="w-3.5 h-3.5 shrink-0" />
                             <span>{tx.categoryName}</span>
                           </span>
                         </td>
-                        <td className="px-3 2xl:px-6 py-4 text-right font-bold whitespace-nowrap">
+                        <td className="px-2 2xl:px-6 py-4 text-right font-bold whitespace-nowrap">
                           <span className={tx.type === 'ingreso' ? 'text-emerald-600' : 'text-slate-900'}>
                             {tx.type === 'ingreso' ? '+' : '-'}{formatCurrency(tx.amount, currencySymbol)}
                           </span>
                         </td>
-                        <td className="px-2 2xl:px-4 py-4 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center space-x-1">
+                        <td className="px-1 2xl:px-4 py-2 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center reserva-asistente">
                             <button
                               onClick={() => onEditTransaction(tx)}
-                              className="p-1 text-slate-400 hover:text-indigo-600 rounded-md hover:bg-slate-100"
+                              className="boton-icono text-slate-400 hover:text-indigo-600 hover:bg-slate-100"
                               title="Editar"
+                              aria-label={`Editar ${tx.description || tx.categoryName}`.slice(0, 90)}
                             >
-                              <Edit2 className="w-3.5 h-3.5" />
+                              <Edit2 className="w-4 h-4" aria-hidden="true" />
                             </button>
                             <button
                               onClick={() => onDeleteTransaction(tx.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded-md hover:bg-slate-100"
+                              className="boton-icono text-slate-400 hover:text-rose-600 hover:bg-slate-100"
                               title="Eliminar"
+                              aria-label={`Eliminar ${tx.description || tx.categoryName}`.slice(0, 90)}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
                             </button>
                           </div>
                         </td>
@@ -398,36 +438,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
-            <div className="h-64 sm:h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dailyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <XAxis 
-                    dataKey="day" 
-                    tick={{ fontSize: 11, fill: '#64748b' }} 
-                    axisLine={{ stroke: '#e2e8f0' }}
-                    tickLine={false}
-                  />
-                  <YAxis 
-                    tick={{ fontSize: 11, fill: '#64748b' }} 
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(val) => `$${val >= 1000 ? `${(val/1000).toFixed(0)}k` : val}`}
-                  />
-                  <Tooltip 
-                    formatter={(value: any) => [formatCurrency(Number(value), currencySymbol), '']}
-                    labelFormatter={(label) => `Día ${label} de ${selectedMonth}`}
-                    contentStyle={{ 
-                      borderRadius: '16px', 
-                      border: '1px solid #e2e8f0', 
-                      boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-                      fontSize: '12px'
-                    }}
-                  />
-                  <Bar dataKey="ingresos" name="Ingresos" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={16} />
-                  <Bar dataKey="egresos" name="Egresos" fill="#f43f5e" radius={[4, 4, 0, 0]} maxBarSize={16} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            {monthTransactions.length === 0 ? (
+              <div id="grafico-diario-vacio" className="h-64 sm:h-72 w-full flex flex-col items-center justify-center text-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/50">
+                <BarChart3 className="w-9 h-9 text-slate-300 mb-2" aria-hidden="true" />
+                <p className="text-sm font-semibold text-slate-600">Todavía no hay movimientos en este mes</p>
+                <p className="text-xs text-slate-400 mt-1">Cuando registres ingresos o egresos, vas a ver acá la evolución día por día.</p>
+              </div>
+            ) : (
+              <div
+                className="h-64 sm:h-72 w-full"
+                role="img"
+                aria-label={`Gráfico de barras de ${getMonthLabel(selectedMonth)}: ingresos ${formatCurrency(totalIncome, currencySymbol)} y egresos ${formatCurrency(totalExpense, currencySymbol)}, día por día.`}
+              >
+                <Suspense fallback={<CargandoGrafico />}>
+                  <GraficoDiario datos={dailyChartData} mes={selectedMonth} currencySymbol={currencySymbol} />
+                </Suspense>
+              </div>
+            )}
           </div>
         </div>
 
@@ -448,7 +475,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </span>
             </div>
 
-            <form onSubmit={handleQuickSubmit} className="space-y-4">
+            <form onSubmit={handleQuickSubmit} className="space-y-4" noValidate>
               {/* Type Switcher */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold text-indigo-300 uppercase tracking-widest">
@@ -458,6 +485,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button 
                     type="button" 
                     onClick={() => setQuickType('ingreso')}
+                    aria-pressed={quickType === 'ingreso'}
                     className={`py-2.5 rounded-xl font-bold text-xs transition-all shadow-xs ${
                       quickType === 'ingreso'
                         ? 'bg-emerald-500 text-white shadow-md ring-2 ring-emerald-400/50'
@@ -469,6 +497,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button 
                     type="button" 
                     onClick={() => setQuickType('egreso')}
+                    aria-pressed={quickType === 'egreso'}
                     className={`py-2.5 rounded-xl font-bold text-xs transition-all shadow-xs ${
                       quickType === 'egreso'
                         ? 'bg-white text-indigo-950 shadow-md ring-2 ring-white/50'
@@ -488,6 +517,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <input 
                   type="text" 
                   id="quick-desc" value={quickDesc}
+                  maxLength={LIMITES.concepto}
                   onChange={(e) => setQuickDesc(e.target.value)}
                   placeholder={quickType === 'egreso' ? 'Ej: Madera MDF, Vinilo, Cola, Tornillos' : 'Ej: Venta en feria, Pedido'}
                   className="w-full bg-indigo-950/70 border border-indigo-800/80 rounded-xl p-3 text-sm text-white placeholder-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -520,9 +550,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </label>
                   <input 
                     type="number" 
-                    step="any"
+                    inputMode="decimal"
+                    step="0.01"
+                    min={MONTO_MIN}
+                    max={MONTO_MAX}
                     id="quick-amount" value={quickAmount}
-                    onChange={(e) => setQuickAmount(e.target.value)}
+                    onChange={(e) => {
+                      setQuickAmount(e.target.value);
+                      if (quickError) setQuickError('');
+                    }}
+                    aria-invalid={quickError ? true : undefined}
+                    aria-describedby={quickError ? 'quick-error' : undefined}
                     placeholder="0"
                     className="h-11 w-full bg-indigo-950/70 border border-indigo-800/80 rounded-xl px-3 text-white placeholder-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400 font-mono text-sm font-bold"
                   />
@@ -536,28 +574,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     onChange={(e) => setQuickPaymentMethod(e.target.value as PaymentMethod)}
                     className="h-11 w-full bg-indigo-950/70 border border-indigo-800/80 rounded-xl px-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-400 cursor-pointer"
                   >
-                    <option value="efectivo" className="bg-slate-900 text-white">Efectivo</option>
-                    <option value="transferencia" className="bg-slate-900 text-white">Transferencia</option>
-                    <option value="mercado_pago" className="bg-slate-900 text-white">Mercado Pago</option>
-                    <option value="tarjeta_debito" className="bg-slate-900 text-white">Tarjeta Débito</option>
-                    <option value="tarjeta_credito" className="bg-slate-900 text-white">Tarjeta Crédito</option>
+                    {MEDIOS_DE_PAGO.map((m) => (
+                      <option key={m.id} value={m.id} className="bg-slate-900 text-white">{m.nombre}</option>
+                    ))}
                   </select>
                 </div>
               </div>
 
-              {/* Submit Button - with single plus icon */}
+              {/* El motivo del error va junto al campo (antes era un alert del navegador) */}
+              {quickError && (
+                <p id="quick-error" role="alert" className="text-xs font-semibold text-rose-100 bg-rose-500/25 border border-rose-300/50 rounded-xl px-3 py-2 [overflow-wrap:anywhere]">
+                  {quickError}
+                </p>
+              )}
+
+              {/* Submit Button: deshabilitado mientras guarda para no duplicar el registro */}
               <button 
                 type="submit"
-                className="w-full bg-indigo-500 hover:bg-indigo-400 text-white py-3.5 rounded-2xl font-black text-sm tracking-wider uppercase transition-all shadow-lg shadow-indigo-500/30 active:scale-95 flex items-center justify-center gap-2 mt-2 cursor-pointer"
+                disabled={quickSaving || quickLocked}
+                aria-busy={quickSaving}
+                className="w-full bg-indigo-500 hover:bg-indigo-400 disabled:opacity-70 disabled:cursor-wait text-white py-3.5 rounded-2xl font-black text-sm tracking-wider uppercase transition-all shadow-lg shadow-indigo-500/30 active:scale-95 flex items-center justify-center gap-2 mt-2 cursor-pointer"
               >
-                {quickSuccess ? (
+                {quickSaving ? (
                   <>
-                    <CheckCircle2 className="w-5 h-5 text-emerald-300 animate-bounce" />
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>GUARDANDO…</span>
+                  </>
+                ) : quickSuccess ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-300 animate-bounce" aria-hidden="true" />
                     <span>¡REGISTRADO CON ÉXITO!</span>
                   </>
                 ) : (
                   <>
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-4 h-4" aria-hidden="true" />
                     <span>GUARDAR REGISTRO</span>
                   </>
                 )}
@@ -569,7 +619,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               onClick={() => onOpenTransactionModal(quickType, quickCategoryId)}
               className="mt-3 text-center text-xs text-indigo-300 hover:text-white underline"
             >
-              Abrir formulario completo con comprobante &rarr;
+              Abrir formulario completo (fecha, proveedor y N° de ticket) &rarr;
             </button>
           </div>
 
@@ -588,34 +638,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="h-44 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={expensePieData}
-                        dataKey="amount"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={42}
-                        outerRadius={68}
-                        paddingAngle={3}
-                      >
-                        {expensePieData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip 
-                        formatter={(val: any) => [formatCurrency(Number(val), currencySymbol), '']}
-                        contentStyle={{ borderRadius: '12px', fontSize: '12px' }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
+                <div
+                  className="h-44 w-full"
+                  role="img"
+                  aria-label={`Gráfico de torta: distribución de ${formatCurrency(totalExpense, currencySymbol)} de egresos entre ${expensePieData.length} ${expensePieData.length === 1 ? 'rubro' : 'rubros'}. El detalle está en la lista de abajo.`}
+                >
+                  <Suspense fallback={<CargandoGrafico />}>
+                    <GraficoEgresos datos={expensePieData} currencySymbol={currencySymbol} />
+                  </Suspense>
                 </div>
 
                 <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
                   {expensePieData.map((item) => {
-                    const pct = totalExpense > 0 ? ((item.amount / totalExpense) * 100).toFixed(1) : '0';
+                    const pct = formatPercent(totalExpense > 0 ? (item.amount / totalExpense) * 100 : 0);
                     return (
                       <div key={item.name} className="flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2 truncate pr-2">
@@ -624,7 +659,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         </div>
                         <div className="flex items-center gap-2 shrink-0 font-mono">
                           <span className="font-semibold text-slate-900">{formatCurrency(item.amount, currencySymbol)}</span>
-                          <span className="text-slate-400 text-[10px]">({pct}%)</span>
+                          <span className="text-slate-400 text-[10px]">({pct})</span>
                         </div>
                       </div>
                     );

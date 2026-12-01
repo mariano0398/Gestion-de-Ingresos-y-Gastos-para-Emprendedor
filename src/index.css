@@ -20,3 +20,37 @@ input[type="number"] {
   thead { display: table-header-group; }
   .overflow-auto, .overflow-x-auto, .overflow-y-auto { overflow: visible !important; max-height: none !important; }
 }
+
+@layer components {
+  /* Botón de solo ícono (editar, eliminar, cerrar, flechas): área táctil de 40 × 40 px. */
+  .boton-icono {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    flex-shrink: 0;
+    border-radius: 0.75rem;
+    transition: color 0.15s, background-color 0.15s;
+  }
+  .boton-icono:focus-visible {
+    outline: 2px solid #6366f1;
+    outline-offset: 1px;
+  }
+
+  /* Ventana modal: nunca más alta que la pantalla. El encabezado y el pie quedan fijos y el cuerpo
+     hace scroll (antes, en pantallas bajas, el título y la X quedaban fuera y no se podía cerrar). */
+  .ventana-modal {
+    max-height: calc(100vh - 1.5rem);
+    max-height: calc(100dvh - 1.5rem);
+  }
+}
+
+/* En celular, el botón flotante del asistente ocupa una columna de 60 px a la derecha: las acciones
+   de cada fila (editar / eliminar) se corren para no quedar debajo. Desde 640 px esa columna la
+   reserva el contenedor de la vista (ver App.tsx). */
+@media (max-width: 639px) {
+  .reserva-asistente {
+    margin-right: 2.75rem;
+  }
+}

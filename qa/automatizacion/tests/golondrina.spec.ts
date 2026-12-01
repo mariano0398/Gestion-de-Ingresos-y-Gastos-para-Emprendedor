@@ -3,7 +3,8 @@ import { F } from '../data/ds';
 import type { App } from '../pages/app.page';
 
 const ultimo = async (app: App) => (await app.guardados()).reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
-const nota = (texto: string) => parseFloat(texto.match(/([\d.]+)%/)![1]);
+// B3: los porcentajes usan coma decimal, igual que los montos ("38,0%").
+const nota = (texto: string) => parseFloat(texto.match(/([\d.,]+)%/)![1].replace(',', '.'));
 
 test.describe('Golondrina: registrar un movimiento con una frase', () => {
   test('IYG-GOL-01 la frase del documento guarda el egreso correcto y los demás ejemplos también @P0', async ({ app }) => {
@@ -95,6 +96,11 @@ test.describe('Golondrina: registrar un movimiento con una frase', () => {
       const antes = (await app.guardados()).length;
       await app.golondrina.decir(frase);
       const despues = await app.guardados();
+      // M6: si la frase abrió el formulario, el asistente queda detrás de la ventana hasta que se cierre.
+      if (await app.formulario.raiz.isVisible()) {
+        await app.formulario.cerrar.click();
+        await app.formulario.cerrado();
+      }
       test.info().annotations.push({
         type: 'observado',
         description: `«${frase}»: ${despues.length > antes ? `guardó fecha ${(await ultimo(app)).date}` : 'no guardó nada'}`,
@@ -150,7 +156,7 @@ test.describe('Golondrina: consultas', () => {
   test('IYG-GOL-05 las cifras de ganancia coinciden con las de la vista general del mismo mes @P0', async ({ app }) => {
     const g = app.general;
     const margenDelPanel = async () => nota(await g.nota('Ingresos del Mes').innerText());
-    const margenDeLaRespuesta = (r: string) => nota(r.match(/margen ([\d.]+)%/)![0]);
+    const margenDeLaRespuesta = (r: string) => nota(r.match(/margen ([\d.,]+)%/)![0]);
 
     await test.step('noviembre: mismas cifras que el panel (CA-09)', async () => {
       const r = await app.golondrina.decir('¿cuánto gané este mes?');
@@ -159,14 +165,14 @@ test.describe('Golondrina: consultas', () => {
       expect(r).toContain('• Salió $ 31.000,25');
       expect(r).toContain('• Ganancia neta $ 18.999,75');
       expect(margenDeLaRespuesta(r)).toBeCloseTo(await margenDelPanel(), 1);
-      expect(r).toContain('El mes anterior la ganancia fue $ 24.999,5 (venías mejor)');
+      expect(r).toContain('El mes anterior la ganancia fue $ 24.999,50 (venías mejor)');
     });
     await test.step('octubre pedido por nombre estando en noviembre: mismas cifras y mismo margen que el panel de octubre', async () => {
       const r = await app.golondrina.decir('¿cuánto gané en octubre?');
       expect(r).toContain('Octubre de 2026:');
       expect(r).toContain('• Entró $ 40.000');
-      expect(r).toContain('• Salió $ 15.000,5');
-      expect(r).toContain('• Ganancia neta $ 24.999,5');
+      expect(r).toContain('• Salió $ 15.000,50');
+      expect(r).toContain('• Ganancia neta $ 24.999,50');
       await app.golondrina.cerrar();
       await app.irAMes('2026-10');
       expect.soft(margenDeLaRespuesta(r), 'margen de Golondrina frente al de la vista general (CA-09: iguales)').toBeCloseTo(await margenDelPanel(), 1);

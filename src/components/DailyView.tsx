@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Transaction, CategoryOption, TransactionType } from '../types';
 import { formatCurrency, formatDateSpanish, formatFullDateSpanish, getTodayDateString, toDateKey } from '../utils/formatters';
+import { nombreDelMedio } from '../utils/mediosDePago';
+import { FECHA_MIN, fechaMaxima } from '../utils/validacion';
 import { CategoryIcon } from './CategoryIcon';
 import { 
   ChevronLeft, 
@@ -36,6 +38,13 @@ export const DailyView: React.FC<DailyViewProps> = ({
   onDeleteTransaction,
 }) => {
   const [viewYearMonth, setViewYearMonth] = useState(() => selectedDate.slice(0, 7));
+
+  // El calendario sigue siempre al día elegido (también cuando se cambia el mes desde el encabezado).
+  useEffect(() => {
+    setViewYearMonth(selectedDate.slice(0, 7));
+  }, [selectedDate]);
+
+  const esHoy = selectedDate === getTodayDateString();
 
   // Daily transactions
   const dayTransactions = transactions.filter((t) => t.date === selectedDate);
@@ -109,18 +118,19 @@ export const DailyView: React.FC<DailyViewProps> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={handlePrevDay}
-            className="p-2 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+            className="boton-icono text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200"
             title="Día anterior"
+            aria-label="Día anterior"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-5 h-5" aria-hidden="true" />
           </button>
 
           <div className="text-center sm:text-left">
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-slate-900 capitalize tracking-tight">
+              <h2 className="text-lg font-bold text-slate-900 tracking-tight" aria-live="polite">
                 {formatFullDateSpanish(selectedDate)}
               </h2>
-              {selectedDate === getTodayDateString() && (
+              {esHoy && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
                   HOY
                 </span>
@@ -133,15 +143,16 @@ export const DailyView: React.FC<DailyViewProps> = ({
 
           <button
             onClick={handleNextDay}
-            className="p-2 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+            className="boton-icono text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200"
             title="Día siguiente"
+            aria-label="Día siguiente"
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Action Controls - Single plus only */}
-        <div className="flex items-center gap-2 w-full md:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
           <button
             onClick={handleSetToday}
             className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
@@ -176,7 +187,7 @@ export const DailyView: React.FC<DailyViewProps> = ({
             <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs">
               <div className="flex items-center gap-1.5 text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Ingresos Hoy</span>
+                <span>{esHoy ? 'Ingresos Hoy' : 'Ingresos del Día'}</span>
               </div>
               <p className="text-xl sm:text-2xl font-extrabold text-emerald-600 mt-1">
                 {formatCurrency(dayIncome, currencySymbol)}
@@ -186,7 +197,7 @@ export const DailyView: React.FC<DailyViewProps> = ({
             <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs">
               <div className="flex items-center gap-1.5 text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
                 <TrendingDown className="w-3.5 h-3.5 text-rose-600" />
-                <span>Egresos Hoy</span>
+                <span>{esHoy ? 'Egresos Hoy' : 'Egresos del Día'}</span>
               </div>
               <p className="text-xl sm:text-2xl font-extrabold text-rose-600 mt-1">
                 {formatCurrency(dayExpense, currencySymbol)}
@@ -214,11 +225,14 @@ export const DailyView: React.FC<DailyViewProps> = ({
                   Detalle de Movimientos del Día
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {dayTransactions.length} registros para el día seleccionado
+                  {dayTransactions.length} {dayTransactions.length === 1 ? 'registro' : 'registros'} para el día seleccionado
                 </p>
               </div>
               <input
                 type="date"
+                aria-label="Elegir día"
+                min={FECHA_MIN}
+                max={fechaMaxima()}
                 value={selectedDate}
                 onChange={(e) => {
                   if (e.target.value) {
@@ -259,27 +273,27 @@ export const DailyView: React.FC<DailyViewProps> = ({
                 {dayTransactions.map((tx) => (
                   <div
                     key={tx.id}
-                    className="py-3.5 flex items-center justify-between hover:bg-slate-50/80 px-2 rounded-xl transition-colors"
+                    className="py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 px-2 rounded-xl transition-colors"
                   >
-                    <div className="flex items-center gap-3">
-                      <span className={`p-2 rounded-xl border ${getCategoryBadgeClass(tx.categoryId, tx.type)}`}>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className={`p-2 rounded-xl border shrink-0 ${getCategoryBadgeClass(tx.categoryId, tx.type)}`}>
                         <CategoryIcon name={categories.find(c => c.id === tx.categoryId)?.icon || 'CircleDot'} className="w-4 h-4" />
                       </span>
-                      <div>
-                        <p className="font-semibold text-slate-900 text-sm">{tx.description}</p>
-                        <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 text-sm [overflow-wrap:anywhere] line-clamp-3" title={tx.description}>{tx.description}</p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mt-0.5 [overflow-wrap:anywhere]">
                           <span>{tx.categoryName}</span>
                           {tx.subcategory && (
                             <>
-                              <span>•</span>
+                              <span aria-hidden="true">•</span>
                               <span className="text-slate-600 font-medium">{tx.subcategory}</span>
                             </>
                           )}
-                          <span>•</span>
-                          <span className="capitalize">{tx.paymentMethod}</span>
+                          <span aria-hidden="true">•</span>
+                          <span>{nombreDelMedio(tx.paymentMethod)}</span>
                           {tx.supplierOrClient && (
                             <>
-                              <span>•</span>
+                              <span aria-hidden="true">•</span>
                               <span className="italic">{tx.supplierOrClient}</span>
                             </>
                           )}
@@ -287,32 +301,34 @@ export const DailyView: React.FC<DailyViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-2 sm:gap-4 shrink-0">
                       <div className="text-right">
-                        <span className={`text-base font-extrabold font-mono ${
+                        <span className={`text-base font-extrabold font-mono whitespace-nowrap ${
                           tx.type === 'ingreso' ? 'text-emerald-600' : 'text-slate-900'
                         }`}>
                           {tx.type === 'ingreso' ? '+' : '-'}{formatCurrency(tx.amount, currencySymbol)}
                         </span>
                         {tx.receiptNumber && (
-                          <p className="text-[10px] text-slate-400 font-mono">Doc: {tx.receiptNumber}</p>
+                          <p className="text-[10px] text-slate-400 font-mono max-w-[10rem] truncate" title={tx.receiptNumber}>Doc: {tx.receiptNumber}</p>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center reserva-asistente">
                         <button
                           onClick={() => onEditTransaction(tx)}
-                          className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100"
+                          className="boton-icono text-slate-400 hover:text-indigo-600 hover:bg-slate-100"
                           title="Editar"
+                          aria-label={`Editar ${tx.description || tx.categoryName}`.slice(0, 90)}
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
+                          <Edit2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                         <button
                           onClick={() => onDeleteTransaction(tx.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100"
+                          className="boton-icono text-slate-400 hover:text-rose-600 hover:bg-slate-100"
                           title="Eliminar"
+                          aria-label={`Eliminar ${tx.description || tx.categoryName}`.slice(0, 90)}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -350,7 +366,7 @@ export const DailyView: React.FC<DailyViewProps> = ({
             <div className="grid grid-cols-7 gap-1">
               {/* Empty leading days */}
               {Array.from({ length: firstDayIndex }).map((_, i) => (
-                <div key={`empty-${i}`} className="h-9" />
+                <div key={`empty-${i}`} className="h-10" />
               ))}
 
               {/* Day cells */}
@@ -366,7 +382,10 @@ export const DailyView: React.FC<DailyViewProps> = ({
                   <button
                     key={cellDate}
                     onClick={() => onDateChange(cellDate)}
-                    className={`h-9 rounded-xl flex flex-col items-center justify-center relative transition-all text-xs font-medium ${
+                    aria-pressed={isSelected}
+                    aria-current={isToday ? 'date' : undefined}
+                    aria-label={`${formatFullDateSpanish(cellDate)}${activity ? `, ${activity.count} ${activity.count === 1 ? 'movimiento' : 'movimientos'}` : ''}`}
+                    className={`h-10 rounded-xl flex flex-col items-center justify-center relative transition-all text-xs font-medium ${
                       isSelected
                         ? 'bg-indigo-600 text-white font-bold shadow-md ring-2 ring-indigo-300'
                         : isToday

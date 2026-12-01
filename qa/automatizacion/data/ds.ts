@@ -46,7 +46,7 @@ export const ds01: Mov[] = [
 
 /* Totales de DS-01 por mes (plan, sección 5). */
 export const totales = {
-  '2026-10': { ingresos: '$ 40.000', egresos: '$ 15.000,5', balance: '+$ 24.999,5', insumosLaser: '$ 10.000', canonNafta: '$ 5.000,5', margen: 62.49875, registrosEgreso: 2 },
+  '2026-10': { ingresos: '$ 40.000', egresos: '$ 15.000,50', balance: '+$ 24.999,50', insumosLaser: '$ 10.000', canonNafta: '$ 5.000,50', margen: 62.49875, registrosEgreso: 2 },
   '2026-11': { ingresos: '$ 50.000', egresos: '$ 31.000,25', balance: '+$ 18.999,75', insumosLaser: '$ 20.000,25', canonNafta: '$ 11.000', margen: 37.9995, registrosEgreso: 5 },
   '2026-12': { ingresos: '$ 9.000', egresos: '$ 0', balance: '+$ 9.000', insumosLaser: '$ 0', canonNafta: '$ 0', margen: 100, registrosEgreso: 0 },
   '2026-09': { ingresos: '$ 0', egresos: '$ 0', balance: '+$ 0', insumosLaser: '$ 0', canonNafta: '$ 0', margen: null, registrosEgreso: 0 },

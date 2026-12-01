@@ -16,6 +16,13 @@ export interface OpcionesUI {
   colorTexto: string
   posicion: 'derecha' | 'izquierda'
   abajo: number
+  /** Distancia al borde lateral en px. */
+  margenLateral: number
+  /** Distancia al borde inferior desde `anchoEscritorio` px de ancho (sin barra inferior). */
+  abajoEscritorio: number
+  anchoEscritorio: number
+  /** Espacio que el panel deja libre arriba (por ejemplo, el alto del encabezado del sistema). */
+  margenArriba: number
   contenedor: HTMLElement
   alEnviar: (texto: string) => void
   alAbrir: () => void
@@ -40,16 +47,26 @@ const ESTILOS = (o: OpcionesUI) => `
 :host { all: initial; }
 * { box-sizing: border-box; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
 .raiz { --g-color: ${o.colorPrimario}; --g-texto: ${o.colorTexto}; --g-fondo: #ffffff; --g-tinta: #1d2330; --g-suave: #f2f4f8;
-  position: fixed; ${o.posicion === 'derecha' ? 'right' : 'left'}: 20px; bottom: ${o.abajo}px; z-index: 2147483000;
+  --g-abajo: ${o.abajo}px; --g-lanzador: 58px;
+  position: fixed; ${o.posicion === 'derecha' ? 'right' : 'left'}: ${o.margenLateral}px; bottom: var(--g-abajo); z-index: 2147483000;
   display: flex; flex-direction: column; align-items: ${o.posicion === 'derecha' ? 'flex-end' : 'flex-start'}; gap: 12px; }
-.lanzador { width: 58px; height: 58px; border-radius: 50%; border: none; cursor: pointer; background: var(--g-color); color: var(--g-texto);
+/* Con una ventana modal abierta en el sistema, el asistente queda detrás de su fondo (no tapa la X ni los campos). */
+.raiz.detras { z-index: 40; }
+@media (min-width: ${o.anchoEscritorio}px) { .raiz { --g-abajo: ${o.abajoEscritorio}px; } }
+/* En celular el botón es más chico y va más pegado al borde: deja libre la columna de acciones de las filas. */
+@media (max-width: 639px) { .raiz { --g-lanzador: 48px; ${o.posicion === 'derecha' ? 'right' : 'left'}: ${Math.min(o.margenLateral, 12)}px; } .lanzador .silueta { width: 28px; height: 28px; } }
+.lanzador { width: var(--g-lanzador); height: var(--g-lanzador); flex-shrink: 0; border-radius: 50%; border: none; cursor: pointer; background: var(--g-color); color: var(--g-texto);
   box-shadow: 0 8px 24px rgba(0,0,0,.25); display: grid; place-items: center; transition: transform .2s; position: relative; }
 .lanzador:hover { transform: translateY(-2px) scale(1.04); }
 .lanzador:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #7aa7ff; outline-offset: 2px; }
 .lanzador .silueta { width: 34px; height: 34px; }
 .lanzador .punto { position: absolute; top: 4px; right: 4px; width: 12px; height: 12px; border-radius: 50%; background: #ffb020; border: 2px solid var(--g-fondo); display: none; }
 .lanzador.aviso .punto { display: block; }
-.panel { width: min(370px, calc(100vw - 32px)); height: min(520px, calc(100vh - 120px)); background: var(--g-fondo); color: var(--g-tinta);
+.panel { width: min(370px, calc(100vw - 32px)); background: var(--g-fondo); color: var(--g-tinta);
+  /* Nunca más alto que el espacio libre entre el encabezado y el botón: antes se cortaba arriba en pantallas bajas. */
+  height: max(220px, min(520px, calc(100vh - var(--g-abajo) - var(--g-lanzador) - 12px - ${o.margenArriba}px)));
+  height: max(220px, min(520px, calc(100dvh - var(--g-abajo) - var(--g-lanzador) - 12px - ${o.margenArriba}px)));
+  max-height: calc(100vh - var(--g-abajo) - var(--g-lanzador) - 20px);
   border-radius: 18px; box-shadow: 0 18px 50px rgba(0,0,0,.28); display: none; flex-direction: column; overflow: hidden; }
 .panel.abierto { display: flex; animation: aparecer .22s ease-out; }
 .cabecera { background: var(--g-color); color: var(--g-texto); padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
@@ -74,14 +91,15 @@ const ESTILOS = (o: OpcionesUI) => `
 .botones button, .chips button { border: 1px solid var(--g-color); background: var(--g-fondo); color: var(--g-tinta); border-radius: 999px;
   padding: 6px 11px; font-size: 13px; cursor: pointer; }
 .botones button.principal { background: var(--g-color); color: var(--g-texto); }
-.chips { display: flex; gap: 6px; padding: 8px 12px 0; overflow-x: auto; background: var(--g-fondo); }
+.chips { display: flex; gap: 6px; padding: 8px 12px 0; overflow-x: auto; background: var(--g-fondo); scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
 .chips:empty { display: none; }
 .chips button { white-space: nowrap; }
 .chips::before { content: '✦'; color: var(--g-color); align-self: center; font-size: 13px; }
 form { display: flex; gap: 8px; padding: 10px 12px 12px; background: var(--g-fondo); }
 input { flex: 1; border: 1px solid #d5d9e2; border-radius: 999px; padding: 10px 14px; font-size: 14px; color: var(--g-tinta); background: var(--g-fondo); }
 form button { border: none; background: var(--g-color); color: var(--g-texto); border-radius: 999px; padding: 0 16px; cursor: pointer; font-size: 14px; }
-.vuelo { width: min(320px, calc(100vw - 32px)); background: var(--g-fondo); color: var(--g-tinta); border-radius: 16px; padding: 14px 14px 12px;
+.vuelo { width: min(320px, calc(100vw - 32px)); max-height: calc(100vh - var(--g-abajo) - var(--g-lanzador) - 48px); overflow-y: auto; background: var(--g-fondo); color: var(--g-tinta); border-radius: 16px; padding: 14px 14px 12px;
   box-shadow: 0 14px 40px rgba(0,0,0,.25); position: relative; display: none; border-top: 4px solid var(--g-color); }
 .vuelo.visible { display: block; animation: volar .7s cubic-bezier(.2,.9,.3,1.2); }
 .vuelo .ave { position: absolute; top: -22px; ${o.posicion === 'derecha' ? 'right' : 'left'}: 18px; width: 36px; height: 36px; color: var(--g-color); animation: aletear 1.4s ease-in-out infinite; }
@@ -186,6 +204,16 @@ export class InterfazGolondrina {
 
   cerrar() {
     this.panel.classList.remove('abierto')
+  }
+
+  /**
+   * El sistema anfitrión abrió (o cerró) una ventana modal: el asistente pasa detrás de su fondo
+   * y no recibe foco ni clics hasta que se cierre.
+   */
+  ponerDetras(detras: boolean) {
+    this.raiz.querySelector('.raiz')!.classList.toggle('detras', detras)
+    this.host.toggleAttribute('inert', detras)
+    if (detras) this.ocultarVuelo()
   }
 
   agregarMensaje(de: 'usuario' | 'golondrina', texto: string, botones: Boton[] = []) {

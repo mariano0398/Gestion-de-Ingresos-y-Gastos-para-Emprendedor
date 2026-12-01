@@ -1,8 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, RotateCcw, Trash2, Sparkles, AlertTriangle, Check, Layers } from 'lucide-react';
-import { Transaction, CategoryOption } from '../types';
-import { getSampleTransactions } from '../data/sampleTransactions';
-import { DEFAULT_CATEGORIES } from '../data/initialCategories';
+import { useModal } from '../hooks/useModal';
 
 interface ResetDataModalProps {
   isOpen: boolean;
@@ -23,6 +21,13 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
 }) => {
   const [confirmMode, setConfirmMode] = useState<'empty' | 'sample' | 'categories' | null>(null);
   const [successMessage, setSuccessMessage] = useState<string>('');
+  const ventanaRef = useRef<HTMLDivElement>(null);
+  const cerrar = () => {
+    setConfirmMode(null);
+    onClose();
+  };
+  // Escape: primero cancela la confirmación que esté abierta; si no hay ninguna, cierra la ventana.
+  useModal(isOpen, () => (confirmMode ? setConfirmMode(null) : cerrar()), ventanaRef);
 
   if (!isOpen) return null;
 
@@ -45,12 +50,18 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
-      <div role="dialog" aria-modal="true" aria-label="Restablecer Datos" className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-6 animate-in fade-in zoom-in-95 duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        // Clic en el fondo oscuro: cierra.
+        if (e.target === e.currentTarget) cerrar();
+      }}
+    >
+      <div ref={ventanaRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Restablecer Datos" className="ventana-modal relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col focus:outline-none animate-in fade-in zoom-in-95 duration-200">
         
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-slate-50/80">
-          <div className="flex items-center gap-3">
+        {/* Header (fijo: el título y la X siempre quedan a la vista) */}
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 sm:py-5 border-b border-slate-100 bg-slate-50/80 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
               <RotateCcw className="w-5 h-5" />
             </div>
@@ -64,20 +75,18 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
             </div>
           </div>
           <button
-            onClick={() => {
-              setConfirmMode(null);
-              onClose();
-            }}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-full"
-            aria-label="Cerrar modal"
+            type="button"
+            onClick={cerrar}
+            className="boton-icono text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-full"
+            aria-label="Cerrar ventana"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Feedback Message */}
         {successMessage && (
-          <div className="m-6 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-3 animate-in fade-in">
+          <div role="status" className="m-6 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-3 animate-in fade-in">
             <Check className="w-5 h-5 text-emerald-600 shrink-0" />
             <p className="text-xs font-bold leading-relaxed">{successMessage}</p>
           </div>
@@ -85,7 +94,7 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
 
         {/* Body Content */}
         {!successMessage && (
-          <div className="p-6 space-y-4">
+          <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
             
             {/* Warning Note */}
             <div className="p-3.5 bg-amber-50/80 border border-amber-200/80 rounded-2xl flex items-start gap-3">
@@ -106,11 +115,11 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <div className="flex-1">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <h3 className="text-xs font-bold text-slate-900">
                       Vaciar todo (Empezar de cero para producción)
                     </h3>
-                    <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
+                    <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200 whitespace-nowrap">
                       Recomendado al subir
                     </span>
                   </div>
@@ -121,7 +130,9 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
                   {confirmMode === 'empty' ? (
                     <div className="mt-3 p-3 bg-white border border-rose-200 rounded-xl space-y-2">
                       <p className="text-xs font-bold text-rose-700">
-                        ¿Confirmas que deseas borrar todos los {totalTransactionsCount} movimientos?
+                        {totalTransactionsCount === 1
+                          ? '¿Confirmas que deseas borrar el único movimiento registrado?'
+                          : `¿Confirmas que deseas borrar todos los ${totalTransactionsCount} movimientos?`}
                       </p>
                       <div className="flex items-center gap-2 pt-1">
                         <button
@@ -272,14 +283,11 @@ export const ResetDataModal: React.FC<ResetDataModalProps> = ({
         )}
 
         {/* Footer */}
-        <div className="flex items-center justify-end px-6 py-4 border-t border-slate-100 bg-slate-50">
+        <div className="flex items-center justify-end px-5 sm:px-6 py-3 sm:py-4 border-t border-slate-100 bg-slate-50 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setConfirmMode(null);
-              onClose();
-            }}
-            className="px-5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200/70 rounded-xl transition-colors"
+            onClick={cerrar}
+            className="min-h-10 px-5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200/70 rounded-xl transition-colors"
           >
             Cerrar
           </button>

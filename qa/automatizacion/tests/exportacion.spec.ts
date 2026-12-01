@@ -10,7 +10,8 @@ test.describe('Exportación a CSV', () => {
   test('IYG-EXP-01 el CSV del mes trae solo los movimientos de ese mes @P0', async ({ app }) => {
     await app.abrirExportar();
     const descarga = await app.exportar.descargar(app.exportar.mes);
-    expect(descarga.suggestedFilename()).toBe(`registro_ingresos_egresos_${F.dia}.csv`);
+    // M9: el nombre dice el alcance, así el CSV del mes y el del historial completo no se pisan.
+    expect(descarga.suggestedFilename()).toBe(`registro_ingresos_egresos_${F.dia.slice(0, 7)}.csv`);
     const texto = await leer(descarga);
 
     expect(texto.charCodeAt(0), 'marca BOM UTF-8 para que Excel lea las tildes').toBe(0xfeff);

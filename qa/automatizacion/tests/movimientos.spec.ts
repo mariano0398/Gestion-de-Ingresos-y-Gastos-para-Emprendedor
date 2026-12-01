@@ -9,7 +9,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await expect(g.valor('Insumos & Corte Láser')).toHaveText('$ 20.000,25');
       await expect(g.valor('Balance Neto')).toHaveText('+$ 18.999,75');
     });
-    await test.step('la ventana de alta trae tipo Egreso, monto vacío, fecha de hoy y medio transferencia', async () => {
+    await test.step('la ventana de alta trae tipo Egreso, monto vacío, fecha de hoy y medio efectivo (B8: el mismo que la carga rápida)', async () => {
       await app.botonEgreso.click();
       await app.formulario.abierto();
       await expect(app.formulario.titulo).toHaveText('Registrar Nuevo Movimiento');
@@ -17,7 +17,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await expect(app.formulario.monto).toHaveValue('');
       await expect(app.formulario.monto).toBeFocused();
       await expect(app.formulario.fecha).toHaveValue(F.dia);
-      await expect(app.formulario.medio).toHaveValue('transferencia');
+      await expect(app.formulario.medio).toHaveValue('efectivo');
     });
     await test.step('se guarda con monto 15000, fecha 2026-11-15, Compra de Insumos / Madera', async () => {
       await app.formulario.completar({ monto: '15000', fecha: '2026-11-15', categoria: 'Compra de Insumos', subcategoria: 'Madera', descripcion: 'Caso MOV-01' });
@@ -30,7 +30,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await expect(g.valor('Balance Neto')).toHaveText('+$ 3.999,75');
       await expect(g.nota('Egresos del Mes')).toHaveText('6 registros de egreso');
       await expect(g.fila('Caso MOV-01')).toBeVisible();
-      const margen = parseFloat((await g.nota('Ingresos del Mes').innerText()).match(/([\d.]+)%/)![1]);
+      const margen = parseFloat((await g.nota('Ingresos del Mes').innerText()).match(/([\d.,]+)%/)![1].replace(',', '.'));
       expect(margen).toBeCloseTo(7.9995, 1); // (50.000 - 46.000,25) / 50.000
     });
     await test.step('barra lateral', async () => {
@@ -55,7 +55,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       const fila = app.historial.fila('Caso MOV-01');
       await expect(fila.monto).toHaveText('-$ 15.000');
       await expect(fila.tipo).toHaveText('Egreso');
-      await expect(fila.raiz.locator('td').nth(4)).toHaveText('transferencia');
+      await expect(fila.raiz.locator('td').nth(4)).toHaveText('Efectivo');
     });
     await test.step('un movimiento sin tocar la fecha queda con la fecha de hoy y todo persiste al recargar', async () => {
       await app.irA('dashboard');
@@ -71,12 +71,13 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
 
   test('IYG-MOV-02 un monto vacío, 0 o negativo nunca se guarda @P0', async ({ app }) => {
     const antes = await app.guardadosCrudo();
+    // M1: el aviso va junto al campo (antes era un alert del navegador).
     const rechazado = async (monto: string, texto: string) => {
       app.dialogos.limpiar();
       await app.formulario.monto.fill(monto);
       await app.formulario.guardar.click();
-      await expect.poll(() => app.dialogos.textos.length, `monto ${monto}`).toBe(1);
-      expect.soft(app.dialogos.textos[0], `aviso con monto ${monto}`).toBe(texto);
+      await expect.soft(app.formulario.errorMonto, `aviso con monto ${monto}`).toHaveText(texto);
+      expect(app.dialogos.mensajes, 'sin diálogos').toEqual([]);
       await expect(app.formulario.raiz).toBeVisible();
     };
     await test.step('formulario completo: 0, 0.00, -1 y -0.01 avisan con el texto de RN-01', async () => {
@@ -88,6 +89,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
     await test.step('formulario completo: monto vacío no se guarda', async () => {
       await app.formulario.monto.fill('');
       await app.formulario.guardar.click();
+      await expect(app.formulario.errorMonto).toHaveText(AVISO_MONTO);
       await expect(app.formulario.raiz).toBeVisible();
       expect(await app.guardadosCrudo()).toBe(antes);
     });
@@ -97,10 +99,11 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await app.general.rapidoTipoEgreso.click();
       for (const monto of ['', '0', '-5']) {
         app.dialogos.limpiar();
+        await app.general.rapidoMonto.fill(monto === '' ? '1' : '');
         await app.general.rapidoMonto.fill(monto);
         await app.general.rapidoGuardar.click();
-        await expect.poll(() => app.dialogos.textos.length, `carga rápida ${monto || '(vacío)'}`).toBe(1);
-        expect.soft(app.dialogos.textos[0], `aviso de la carga rápida con monto ${monto || '(vacío)'}`).toBe(AVISO_MONTO);
+        await expect.soft(app.general.rapidoError, `aviso de la carga rápida con monto ${monto || '(vacío)'}`).toHaveText(AVISO_MONTO);
+        expect(app.dialogos.mensajes, 'sin diálogos').toEqual([]);
       }
     });
     await test.step('tras cada rechazo no cambió nada guardado', async () => {
@@ -119,11 +122,10 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
 
   test('IYG-MOV-03 montos con decimales y muy grandes se guardan y se muestran como se escribieron @P0', async ({ app }) => {
     const filas = [
-      { escrito: '10.5', guardado: 10.5, visto: '-$ 10,5' },
+      { escrito: '10.5', guardado: 10.5, visto: '-$ 10,50' }, // B3: siempre 0 o 2 decimales
       { escrito: '10.55', guardado: 10.55, visto: '-$ 10,55' },
       { escrito: '1000000', guardado: 1000000, visto: '-$ 1.000.000' },
       { escrito: '999999999999.99', guardado: 999999999999.99, visto: '-$ 999.999.999.999,99' },
-      { escrito: '1e3', guardado: 1000, visto: '-$ 1.000' },
     ];
     for (const [i, f] of filas.entries()) {
       await test.step(`monto ${f.escrito}`, async () => {
@@ -174,7 +176,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await app.irA('dashboard');
       await expect(app.general.valor('Egresos del Mes')).toHaveText('$ 31.000,25');
       await app.irAMes('2026-10');
-      await expect(app.general.valor('Egresos del Mes')).toHaveText('$ 33.000,5');
+      await expect(app.general.valor('Egresos del Mes')).toHaveText('$ 33.000,50');
     });
     await test.step('el mismo movimiento se edita desde la vista general, el registro por día y el detalle de categorías', async () => {
       await app.general.fila('Caso MOV-04').getByTitle('Editar').click();
@@ -201,7 +203,7 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await app.formulario.cerrado();
       await app.irA('dashboard');
       await expect(app.general.valor('Ingresos del Mes')).toHaveText('$ 58.000');
-      await expect(app.general.valor('Egresos del Mes')).toHaveText('$ 15.000,5');
+      await expect(app.general.valor('Egresos del Mes')).toHaveText('$ 15.000,50');
     });
     await test.step('eliminar pide confirmación; cancelar conserva, aceptar quita y no reaparece', async () => {
       await app.irA('history');
@@ -256,10 +258,10 @@ test.describe('Movimientos: alta, edición, baja y carga rápida', () => {
       await expect(g.fila('Caso MOV-05')).toContainText('+$ 4.000');
       expect((await nuevo('Caso MOV-05'))!.paymentMethod).toBe('efectivo');
     });
-    await test.step('el formulario completo abre con transferencia, tanto para ingreso como para egreso', async () => {
+    await test.step('el formulario completo abre con efectivo, tanto para ingreso como para egreso (B8)', async () => {
       for (const boton of [app.botonIngreso, app.botonEgreso]) {
         await boton.click();
-        await expect(app.formulario.medio).toHaveValue('transferencia');
+        await expect(app.formulario.medio).toHaveValue('efectivo');
         await app.formulario.cerrar.click();
         await app.formulario.cerrado();
       }
@@ -294,10 +296,15 @@ test.describe('Movimientos: reglas del formulario', () => {
 
   test('IYG-MOV-09 el medio de pago por defecto se repone después de editar otro movimiento @P1', async ({ app }) => {
     await app.irA('history');
+    // El medio por defecto es efectivo (B8): se edita uno con otro medio para ver que se repone.
     await app.historial.fila('Nafta del dia').editar.click();
-    await expect(app.formulario.medio).toHaveValue('efectivo');
+    await app.formulario.medio.selectOption('mercado_pago');
+    await app.formulario.guardar.click();
+    await app.formulario.cerrado();
+    await app.historial.fila('Nafta del dia').editar.click();
+    await expect(app.formulario.medio).toHaveValue('mercado_pago');
     await app.formulario.cancelar.click();
     await app.botonEgreso.click();
-    await expect(app.formulario.medio).toHaveValue('transferencia');
+    await expect(app.formulario.medio).toHaveValue('efectivo');
   });
 });

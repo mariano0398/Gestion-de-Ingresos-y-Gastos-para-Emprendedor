@@ -57,7 +57,7 @@ test.describe('Historial: búsqueda, filtros y orden', () => {
     // Orden "Más recientes primero" calculado a mano: por fecha descendente y, a igual fecha, el cargado más tarde primero.
     const recientes = ['Evento primero de diciembre', 'Sin subcategoria', 'Corte fin de noviembre', 'Nafta del dia', 'Venta del dia', 'Canon feria noviembre',
       'Caso HIS-02', 'Vinilo primero de noviembre', 'Cartel primero de noviembre', 'Madera fin de octubre', 'Peajes octubre', 'Venta feria octubre'];
-    const porMonto = ['+$ 40.000', '+$ 30.000', '+$ 20.000', '-$ 12.000', '-$ 10.000', '+$ 9.000', '-$ 8.000', '-$ 6.500,25', '-$ 5.000,5', '-$ 3.000', '-$ 1.500', '-$ 1.000'];
+    const porMonto = ['+$ 40.000', '+$ 30.000', '+$ 20.000', '-$ 12.000', '-$ 10.000', '+$ 9.000', '-$ 8.000', '-$ 6.500,25', '-$ 5.000,50', '-$ 3.000', '-$ 1.500', '-$ 1.000'];
 
     test('IYG-HIS-02 búsqueda por texto, orden y rango de fechas con sus límites @P0', async ({ abrir }) => {
       const app = await abrir([...ds01, adicional]);
