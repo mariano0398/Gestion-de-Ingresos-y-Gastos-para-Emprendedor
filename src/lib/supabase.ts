@@ -89,28 +89,6 @@ function claveInvalida(password: string): string | null {
   return null;
 }
 
-/** Registro. Si la nube pide confirmar el correo, avisa; si no, la sesión queda iniciada. */
-export async function signUp(email: string, password: string): Promise<Result<{ needsConfirmation: boolean }>> {
-  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
-  const invalida = claveInvalida(password);
-  if (invalida) return { ok: false, error: invalida };
-  const { data, error } = await supabase.auth.signUp({
-    email: email.trim(),
-    password,
-    options: { emailRedirectTo: window.location.origin },
-  });
-  if (error) {
-    if (/already registered|already exists/i.test(error.message)) {
-      return { ok: false, error: 'Ya hay una cuenta con ese email. Ingresá o recuperá la contraseña.' };
-    }
-    if (/signups? not allowed|disabled/i.test(error.message)) return { ok: false, error: 'El registro está desactivado.' };
-    if (/password/i.test(error.message)) return { ok: false, error: 'La contraseña no es válida: usá al menos 8 caracteres.' };
-    if (/email/i.test(error.message)) return { ok: false, error: 'El email no es válido.' };
-    return { ok: false, error: 'No se pudo crear la cuenta.' };
-  }
-  return { ok: true, data: { needsConfirmation: !data.session } };
-}
-
 /** Manda el enlace para elegir una contraseña nueva. Responde igual exista o no la cuenta. */
 export async function sendPasswordReset(email: string): Promise<Result> {
   if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
@@ -141,50 +119,6 @@ export function onPasswordRecovery(cb: () => void): () => void {
     if (event === 'PASSWORD_RECOVERY') cb();
   });
   return () => data.subscription.unsubscribe();
-}
-
-// --- Verificación en dos pasos (2FA con app de códigos, obligatoria) --------
-
-export type Estado2FA =
-  | { paso: 'listo' }
-  | { paso: 'verificar'; factorId: string }
-  | { paso: 'alta' };
-
-/** Qué le falta a la sesión: dar de alta el 2FA, ingresar el código o nada. */
-export async function estado2FA(): Promise<Result<Estado2FA>> {
-  if (!supabase) return { ok: true, data: { paso: 'listo' } };
-  const nivel = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-  if (nivel.error) return failure(nivel.error, 'No se pudo comprobar la verificación en dos pasos.');
-  if (nivel.data.currentLevel === 'aal2') return { ok: true, data: { paso: 'listo' } };
-  const f = await supabase.auth.mfa.listFactors();
-  if (f.error) return failure(f.error, 'No se pudo comprobar la verificación en dos pasos.');
-  const verificado = f.data.totp.find((x) => x.status === 'verified');
-  return { ok: true, data: verificado ? { paso: 'verificar', factorId: verificado.id } : { paso: 'alta' } };
-}
-
-/** Alta del 2FA: devuelve el QR (imagen) y la clave para cargar a mano. */
-export async function alta2FA(): Promise<Result<{ factorId: string; qr: string; secret: string }>> {
-  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
-  // Un alta anterior sin terminar no sirve (su clave ya no se puede ver): se descarta.
-  const f = await supabase.auth.mfa.listFactors();
-  for (const viejo of f.data?.all ?? []) {
-    if (viejo.status !== 'verified') await supabase.auth.mfa.unenroll({ factorId: viejo.id });
-  }
-  const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'App de códigos' });
-  if (error || !data) return failure(error, 'No se pudo iniciar la verificación en dos pasos.');
-  return { ok: true, data: { factorId: data.id, qr: data.totp.qr_code, secret: data.totp.secret } };
-}
-
-/** Comprueba el código de 6 dígitos (sirve para el alta y para cada ingreso). */
-export async function verificar2FA(factorId: string, code: string): Promise<Result> {
-  if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
-  const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: code.replace(/\s/g, '') });
-  if (error) {
-    if (/invalid|expired|code/i.test(error.message)) return { ok: false, error: 'Código incorrecto o vencido. Probá con el que muestra ahora la app.' };
-    if (/rate|too many/i.test(error.message)) return { ok: false, error: 'Demasiados intentos. Esperá un minuto.' };
-    return failure(error, 'No se pudo verificar el código.');
-  }
-  return { ok: true, data: undefined };
 }
 
 export async function signOut(): Promise<void> {
@@ -229,6 +163,12 @@ function fromRow(item: any): Transaction {
 
 // Supabase devuelve como mucho 1000 filas por pedido: se lee de a páginas para no cortar el historial.
 const PAGINA = 1000;
+
+// La clave de un movimiento es (user_id, id) (IYG-HAL-87): la fila lleva su dueño.
+async function filaPropia(tx: Transaction) {
+  const session = await getSession();
+  return { ...toRow(tx), ...(session ? { user_id: session.user.id } : {}) };
+}
 
 export async function fetchTransactionsFromSupabase(): Promise<Result<Transaction[]>> {
   if (!supabase) return { ok: false, error: 'La nube no está configurada.' };
@@ -315,7 +255,7 @@ export async function subirPendientes(): Promise<number> {
     const op = cola[0];
     try {
       const { error } = op.tipo === 'guardar'
-        ? await supabase.from('transactions').upsert(toRow(op.tx))
+        ? await supabase.from('transactions').upsert(await filaPropia(op.tx), { onConflict: 'user_id,id' })
         : await supabase.from('transactions').delete().eq('id', op.id);
       // Si sigue sin conexión o la sesión venció se corta y el cambio se conserva para reintentar;
       // otro rechazo definitivo se descarta.
@@ -337,7 +277,7 @@ export async function syncTransactionToSupabase(tx: Transaction): Promise<Result
   if (!supabase) return { ok: true, data: undefined };
   let falla: Result;
   try {
-    const { error } = await supabase.from('transactions').upsert(toRow(tx));
+    const { error } = await supabase.from('transactions').upsert(await filaPropia(tx), { onConflict: 'user_id,id' });
     if (!error) return { ok: true, data: undefined };
     falla = failure(error, 'No se pudo guardar el movimiento en la nube.');
   } catch (err) {

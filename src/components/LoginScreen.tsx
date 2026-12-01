@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { KeyRound, Lock, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
-import { alta2FA, Estado2FA, sendPasswordReset, signIn, signOut, signUp, updatePassword, verificar2FA } from '../lib/supabase';
+import React, { useState } from 'react';
+import { KeyRound, Lock, LogIn } from 'lucide-react';
+import { sendPasswordReset, signIn, updatePassword } from '../lib/supabase';
 import { BRAND } from '../config/brand';
 
-type Modo = 'ingresar' | 'registro' | 'olvido';
+type Modo = 'ingresar' | 'olvido';
 
 const inputClass =
   'w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500';
@@ -41,13 +41,13 @@ const Aviso: React.FC<{ error?: string | null; ok?: string | null }> = ({ error,
   </>
 );
 
-// Ingresar, crear cuenta o pedir el enlace para recuperar la contraseña.
-export const LoginScreen: React.FC = () => {
+// Ingresar o pedir el enlace para recuperar la contraseña. Las cuentas las crea el
+// administrador en Supabase (RN-08: no hay registro público).
+export const LoginScreen: React.FC<{ aviso?: string | null }> = ({ aviso = null }) => {
   const [modo, setModo] = useState<Modo>('ingresar');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [password2, setPassword2] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(aviso);
   const [ok, setOk] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -56,26 +56,16 @@ export const LoginScreen: React.FC = () => {
     setError(null);
     setOk(null);
     setPassword('');
-    setPassword2('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setOk(null);
-    if (modo === 'registro' && password !== password2) {
-      setError('Las contraseñas no coinciden.');
-      return;
-    }
     setSending(true);
     if (modo === 'ingresar') {
       const r = await signIn(email, password);
       if (!r.ok) setError(r.error || 'No se pudo iniciar sesión.');
-    } else if (modo === 'registro') {
-      const r = await signUp(email, password);
-      if (!r.ok) setError(r.error || 'No se pudo crear la cuenta.');
-      else if (r.data?.needsConfirmation) setOk('Te mandamos un email para confirmar la cuenta. Abrí el enlace y después ingresá.');
-      // Sin confirmación, la sesión ya quedó iniciada y se abre la app.
     } else {
       const r = await sendPasswordReset(email);
       if (!r.ok) setError(r.error || 'No se pudo enviar el enlace.');
@@ -86,7 +76,6 @@ export const LoginScreen: React.FC = () => {
 
   const textos = {
     ingresar: { sub: 'Ingresá para ver tus ingresos y gastos', boton: sending ? 'Ingresando…' : 'Ingresar', icono: <LogIn className="w-4 h-4" /> },
-    registro: { sub: 'Creá tu cuenta: tus datos los ves solo vos', boton: sending ? 'Creando…' : 'Crear cuenta', icono: <UserPlus className="w-4 h-4" /> },
     olvido: { sub: 'Te mandamos un enlace para elegir una contraseña nueva', boton: sending ? 'Enviando…' : 'Enviar enlace', icono: <KeyRound className="w-4 h-4" /> },
   }[modo];
 
@@ -103,18 +92,9 @@ export const LoginScreen: React.FC = () => {
 
         {modo !== 'olvido' && (
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-700">{modo === 'registro' ? 'Contraseña (mínimo 8 caracteres)' : 'Contraseña'}</span>
-            <input type="password" required minLength={modo === 'registro' ? 8 : undefined}
-              autoComplete={modo === 'registro' ? 'new-password' : 'current-password'} value={password}
+            <span className="text-xs font-bold text-slate-700">Contraseña</span>
+            <input type="password" required autoComplete="current-password" value={password}
               onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className={inputClass} />
-          </label>
-        )}
-
-        {modo === 'registro' && (
-          <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-700">Repetí la contraseña</span>
-            <input type="password" required minLength={8} autoComplete="new-password" value={password2}
-              onChange={(e) => setPassword2(e.target.value)} placeholder="••••••••" className={inputClass} />
           </label>
         )}
 
@@ -127,10 +107,7 @@ export const LoginScreen: React.FC = () => {
 
         <div className="flex flex-col items-center gap-2 pt-1">
           {modo === 'ingresar' && (
-            <>
-              <button type="button" className={linkClass} onClick={() => cambiar('olvido')}>¿Olvidaste tu contraseña?</button>
-              <button type="button" className={linkClass} onClick={() => cambiar('registro')}>Crear una cuenta</button>
-            </>
+            <button type="button" className={linkClass} onClick={() => cambiar('olvido')}>¿Olvidaste tu contraseña?</button>
           )}
           {modo !== 'ingresar' && (
             <button type="button" className={linkClass} onClick={() => cambiar('ingresar')}>Volver a ingresar</button>
@@ -181,86 +158,6 @@ export const NuevaClaveScreen: React.FC<{ onListo: () => void }> = ({ onListo })
           <KeyRound className="w-4 h-4" />
           {sending ? 'Guardando…' : 'Guardar contraseña'}
         </button>
-      </form>
-    </div>
-  );
-};
-
-// Verificación en dos pasos: alta con QR la primera vez, después el código en cada ingreso.
-export const DosPasosScreen: React.FC<{ estado: Exclude<Estado2FA, { paso: 'listo' }>; onListo: () => void }> = ({ estado, onListo }) => {
-  const [alta, setAlta] = useState<{ factorId: string; qr: string; secret: string } | null>(null);
-  const [code, setCode] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-
-  useEffect(() => {
-    if (estado.paso !== 'alta') return;
-    let vigente = true;
-    alta2FA().then((r) => {
-      if (!vigente) return;
-      if (r.ok && r.data) setAlta(r.data);
-      else setError(r.error || 'No se pudo iniciar la verificación en dos pasos.');
-    });
-    return () => {
-      vigente = false;
-    };
-  }, [estado.paso]);
-
-  const factorId = estado.paso === 'verificar' ? estado.factorId : alta?.factorId;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!factorId) return;
-    setError(null);
-    setSending(true);
-    const r = await verificar2FA(factorId, code);
-    setSending(false);
-    if (!r.ok) {
-      setError(r.error || 'Código incorrecto.');
-      setCode('');
-    } else onListo();
-  };
-
-  return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-      <form onSubmit={handleSubmit} data-testid="dos-pasos-form" className="w-full max-w-sm bg-white rounded-2xl shadow-xl p-7 space-y-5">
-        <Encabezado texto="Verificación en dos pasos" />
-        {estado.paso === 'alta' ? (
-          <div className="space-y-3 text-xs text-slate-600">
-            <p>
-              Para proteger tu cuenta, instalá una app de códigos (Google Authenticator, Microsoft Authenticator o Authy),
-              tocá <b>Agregar → Escanear código QR</b> y apuntá a este código:
-            </p>
-            {alta ? (
-              <>
-                <img src={alta.qr} alt="Código QR para la app de códigos" data-testid="qr-2fa"
-                  className="w-56 h-56 mx-auto bg-white p-2 border border-slate-200 rounded-xl" />
-                <p>
-                  ¿No podés escanear? Cargá esta clave a mano:{' '}
-                  <code data-testid="clave-2fa" className="break-all font-mono text-slate-900 select-all">{alta.secret}</code>
-                </p>
-              </>
-            ) : (
-              !error && <p className="text-center text-slate-400">Preparando el código…</p>
-            )}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-600">Abrí tu app de códigos e ingresá los 6 números que muestra para esta cuenta.</p>
-        )}
-        <label className="block space-y-1.5">
-          <span className="text-xs font-bold text-slate-700">Código de 6 dígitos</span>
-          <input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,7}" maxLength={7} autoFocus
-            value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456"
-            className={inputClass + ' tracking-[0.4em] text-center text-lg font-bold'} />
-        </label>
-        <Aviso error={error} />
-        <button type="submit" disabled={sending || !factorId} className={botonClass}>
-          <ShieldCheck className="w-4 h-4" />
-          {sending ? 'Verificando…' : estado.paso === 'alta' ? 'Activar y entrar' : 'Verificar'}
-        </button>
-        <div className="flex justify-center">
-          <button type="button" className={linkClass} onClick={() => signOut()}>Salir</button>
-        </div>
       </form>
     </div>
   );

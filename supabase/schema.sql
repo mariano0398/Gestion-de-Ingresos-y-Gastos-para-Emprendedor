@@ -2,8 +2,10 @@
 -- Pegar en Supabase → SQL Editor → Run (una sola vez; se puede volver a correr).
 -- Cada usuario ve y modifica SOLO sus movimientos (RLS por user_id).
 
+-- La clave es (user_id, id): dos cuentas pueden tener movimientos con el mismo id, por ejemplo
+-- al restaurar en una cuenta el respaldo de otra (IYG-HAL-87).
 CREATE TABLE IF NOT EXISTS public.transactions (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users (id) ON DELETE CASCADE,
   date TEXT NOT NULL CHECK (date ~ '^\d{4}-\d{2}-\d{2}$'),
   type TEXT NOT NULL CHECK (type IN ('ingreso', 'egreso')),
@@ -15,7 +17,8 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   payment_method TEXT NOT NULL DEFAULT 'efectivo',
   supplier_or_client TEXT,
   receipt_number TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, id)
 );
 
 -- Los id los genera la app ("tx-<uuid>"): así un alta hecha sin conexión se puede reintentar sin
@@ -46,6 +49,26 @@ $$;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS user_id UUID DEFAULT auth.uid() REFERENCES auth.users (id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS transactions_user_date_idx ON public.transactions (user_id, date);
 
+-- IYG-HAL-87: una base creada antes tiene la clave solo en "id"; se pasa a (user_id, id).
+DO $$
+DECLARE
+  cols text;
+BEGIN
+  SELECT string_agg(a.attname, ',' ORDER BY a.attname) INTO cols
+  FROM pg_index i
+  JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+  WHERE i.indrelid = 'public.transactions'::regclass AND i.indisprimary;
+  IF cols = 'id' THEN
+    IF EXISTS (SELECT 1 FROM public.transactions WHERE user_id IS NULL) THEN
+      RAISE EXCEPTION 'Hay movimientos sin dueño: asignalos primero con el UPDATE del final de este archivo y volvé a correrlo.';
+    END IF;
+    ALTER TABLE public.transactions ALTER COLUMN user_id SET NOT NULL;
+    ALTER TABLE public.transactions DROP CONSTRAINT transactions_pkey;
+    ALTER TABLE public.transactions ADD CONSTRAINT transactions_pkey PRIMARY KEY (user_id, id);
+  END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS public.user_settings (
   user_id UUID PRIMARY KEY DEFAULT auth.uid() REFERENCES auth.users (id) ON DELETE CASCADE,
   categories JSONB,
@@ -67,19 +90,9 @@ CREATE POLICY "ajustes propios" ON public.user_settings
   USING (user_id = auth.uid())
   WITH CHECK (user_id = auth.uid());
 
--- Verificación en dos pasos obligatoria: aunque alguien tenga la contraseña,
--- sin el código de la app (sesión "aal2") la base no entrega ni guarda nada.
+-- Sin 2FA: si quedó la regla de una versión anterior, se quita.
 DROP POLICY IF EXISTS "exige 2FA" ON public.transactions;
-CREATE POLICY "exige 2FA" ON public.transactions AS RESTRICTIVE
-  FOR ALL TO authenticated
-  USING ((auth.jwt() ->> 'aal') = 'aal2')
-  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
-
 DROP POLICY IF EXISTS "exige 2FA" ON public.user_settings;
-CREATE POLICY "exige 2FA" ON public.user_settings AS RESTRICTIVE
-  FOR ALL TO authenticated
-  USING ((auth.jwt() ->> 'aal') = 'aal2')
-  WITH CHECK ((auth.jwt() ->> 'aal') = 'aal2');
 
 -- Sin login (clave "anon") no se puede hacer nada.
 REVOKE ALL ON public.transactions, public.user_settings FROM anon;
@@ -95,7 +108,7 @@ SECURITY INVOKER
 SET search_path = public
 AS $$
 BEGIN
-  IF auth.uid() IS NULL OR (auth.jwt() ->> 'aal') IS DISTINCT FROM 'aal2' THEN
+  IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'not authenticated';
   END IF;
   DELETE FROM public.transactions WHERE user_id = auth.uid();
